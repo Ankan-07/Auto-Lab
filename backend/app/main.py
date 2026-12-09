@@ -1,9 +1,14 @@
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
+from redis import Redis
+from redis.exceptions import RedisError
+from sqlalchemy import inspect, text
+from sqlalchemy.exc import SQLAlchemyError
+
 from app.api.routes import auth, datasets, deployment, payments, marketplace
+from app.core.config import settings
 from app.core.database import engine, Base
 from app.models import user, dataset, job, deployed_model, payment
-from sqlalchemy import inspect, text
 
 Base.metadata.create_all(bind=engine)
 
@@ -63,3 +68,30 @@ app.include_router(marketplace.router)
 @app.get("/")
 def health_check():
     return {"status": "AutoLab API is running 🚀"}
+
+
+@app.get("/health")
+def liveness_check():
+    return {"status": "ok"}
+
+
+@app.get("/ready")
+def readiness_check():
+    redis_url = settings.REDIS_URL
+    redis_options = {"ssl_cert_reqs": None} if redis_url.startswith("rediss://") else {}
+
+    try:
+        with engine.connect() as connection:
+            connection.execute(text("SELECT 1"))
+
+        with Redis.from_url(
+            redis_url, socket_connect_timeout=2, socket_timeout=2, **redis_options
+        ) as redis_client:
+            if not redis_client.ping():
+                raise RedisError("Unexpected Redis PING response")
+    except (SQLAlchemyError, RedisError, ValueError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Service not ready"
+        ) from exc
+
+    return {"status": "ready"}
