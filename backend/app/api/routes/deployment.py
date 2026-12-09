@@ -175,83 +175,117 @@ def _build_prediction_frame(package: dict, request_data: dict):
 
     _validate_input_schema(cleaning.get("input_schema") or {}, request_data)
 
-    if all(feature in request_data for feature in features):
-        return pd.DataFrame([{feature: float(request_data[feature]) for feature in features}])[features]
-
-    missing_raw = [feature for feature in raw_features if feature not in request_data]
-    if missing_raw:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Missing features: {missing_raw}. Required raw features: {raw_features}"
-        )
-
-    row = {}
+    label_classes_all = cleaning.get("label_classes") or {}
     fill_values = cleaning.get("fill_values") or {}
-    feature_dtypes = cleaning.get("feature_dtypes") or {}
-    ohe_dummy_columns = cleaning.get("ohe_dummy_columns") or {}
-    label_classes = cleaning.get("label_classes") or {}
 
-    for feature in raw_features:
-        value = request_data.get(feature, fill_values.get(feature))
-        if feature in ohe_dummy_columns:
-            value_str = str(value)
-            for dummy_col in ohe_dummy_columns[feature]:
-                prefix = f"{feature}_"
-                category = dummy_col[len(prefix):] if dummy_col.startswith(prefix) else dummy_col
-                row[dummy_col] = 1.0 if value_str == category else 0.0
-        elif feature in label_classes:
-            value_str = str(value)
-            classes = label_classes[feature]
-            if value_str not in classes:
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"Unknown category '{value}' for '{feature}'. Allowed: {classes}"
-                )
-            row[feature] = float(classes.index(value_str))
-        else:
+    if all(feature in request_data for feature in features):
+        # Direct path: caller already supplies values keyed by the engineered
+        # feature names.
+        row = {}
+        for feature in features:
+            value = request_data[feature]
             try:
                 row[feature] = float(value)
             except (ValueError, TypeError):
-                if feature_dtypes.get(feature) == "categorical":
+                # Label-encoded categoricals keep their raw column name, so
+                # callers may legitimately send the raw category string here.
+                classes = label_classes_all.get(feature) or []
+                value_str = str(value)
+                if value_str in classes:
+                    row[feature] = float(classes.index(value_str))
+                else:
+                    expected = f" or one of {classes}" if classes else ""
                     raise HTTPException(
                         status_code=400,
-                        detail=f"Feature '{feature}' needs a known category from training."
+                        detail=f"Feature '{feature}' must be numeric{expected}. Got: '{value}'."
                     )
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"Feature '{feature}' must be numeric. Got: '{value}'."
-                )
+        df = pd.DataFrame([row])[features]
+    else:
+        # Reconstruction path: map raw (pre-engineering) inputs onto the
+        # cleaned/engineered feature space exactly as done at training time.
+        missing_raw = [
+            feature for feature in raw_features
+            if feature not in request_data and feature not in fill_values
+        ]
+        if missing_raw:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Missing features: {missing_raw}. Required raw features: {raw_features}"
+            )
 
-    df = pd.DataFrame([{col: row.get(col, 0.0) for col in cleaned_columns}])
+        row = {}
+        feature_dtypes = cleaning.get("feature_dtypes") or {}
+        ohe_dummy_columns = cleaning.get("ohe_dummy_columns") or {}
+        label_classes = label_classes_all
 
-    to_drop = [col for col in engineering.get("correlated_dropped", []) if col in df.columns]
-    if to_drop:
-        df = df.drop(columns=to_drop)
+        for feature in raw_features:
+            value = request_data.get(feature)
+            if value is None:
+                value = fill_values.get(feature)
+            if feature in ohe_dummy_columns:
+                value_str = str(value)
+                for dummy_col in ohe_dummy_columns[feature]:
+                    prefix = f"{feature}_"
+                    category = dummy_col[len(prefix):] if dummy_col.startswith(prefix) else dummy_col
+                    row[dummy_col] = 1.0 if value_str == category else 0.0
+            elif feature in label_classes:
+                value_str = str(value)
+                classes = label_classes[feature]
+                if value_str not in classes:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"Unknown category '{value}' for '{feature}'. Allowed: {classes}"
+                    )
+                row[feature] = float(classes.index(value_str))
+            else:
+                try:
+                    row[feature] = float(value)
+                except (ValueError, TypeError):
+                    if feature_dtypes.get(feature) == "categorical":
+                        raise HTTPException(
+                            status_code=400,
+                            detail=f"Feature '{feature}' needs a known category from training."
+                        )
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"Feature '{feature}' must be numeric. Got: '{value}'."
+                    )
 
-    poly_inputs = [col for col in engineering.get("polynomial_input_columns", []) if col in df.columns]
-    poly_names = engineering.get("polynomial_feature_names", [])
-    if poly_inputs and poly_names:
-        from sklearn.preprocessing import PolynomialFeatures
-        poly = PolynomialFeatures(degree=2, interaction_only=True, include_bias=False)
-        poly_arr = poly.fit_transform(df[poly_inputs])
-        n_existing = len(poly_inputs)
-        for i, name in enumerate(poly_names):
-            df[name] = poly_arr[:, n_existing + i]
+        df = pd.DataFrame([{col: row.get(col, 0.0) for col in cleaned_columns}])
 
+        to_drop = [col for col in engineering.get("correlated_dropped", []) if col in df.columns]
+        if to_drop:
+            df = df.drop(columns=to_drop)
+
+        poly_inputs = [col for col in engineering.get("polynomial_input_columns", []) if col in df.columns]
+        poly_names = engineering.get("polynomial_feature_names", [])
+        if poly_inputs and poly_names:
+            from sklearn.preprocessing import PolynomialFeatures
+            poly = PolynomialFeatures(degree=2, interaction_only=True, include_bias=False)
+            poly_arr = poly.fit_transform(df[poly_inputs])
+            n_existing = len(poly_inputs)
+            for i, name in enumerate(poly_names):
+                df[name] = poly_arr[:, n_existing + i]
+
+        selected = engineering.get("selected_columns") or []
+        if selected:
+            for col in selected:
+                if col not in df.columns:
+                    df[col] = 0.0
+            df = df[selected]
+
+        for feature in features:
+            if feature not in df.columns:
+                df[feature] = 0.0
+
+        df = df[features].astype(float)
+
+    # Replay in-place log transforms on both paths: when feature engineering
+    # only log-transformed columns (names unchanged), the model was trained
+    # on transformed values and expects the same at serve time.
     for col in engineering.get("log_transformed", []):
         if col in df.columns:
             df[col] = np.log1p(df[col].astype(float))
-
-    selected = engineering.get("selected_columns") or []
-    if selected:
-        for col in selected:
-            if col not in df.columns:
-                df[col] = 0.0
-        df = df[selected]
-
-    for feature in features:
-        if feature not in df.columns:
-            df[feature] = 0.0
 
     return df[features].astype(float)
 
