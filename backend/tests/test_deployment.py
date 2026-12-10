@@ -7,7 +7,7 @@ Focuses on the request-shaping logic that guards the prediction endpoints:
     replay, and error paths
   - _hash_api_key() / _api_key_preview()
   - _rule_based_plain_english() explanation fallback
-  - _validate_input_schema() for new YAML and legacy schemas
+  - _validate_input_schema() for dictionary and existing YAML schemas
 
 No database, Redis, or network is required — everything runs on dicts
 and DataFrames.
@@ -276,7 +276,7 @@ class TestValidateInputSchema:
             assert exc.value.status_code == 400
             assert exc.value.detail["failures"][0]["column"] == column
 
-    def test_training_schema_round_trips_through_prediction(self):
+    def test_training_stores_dictionary_schema_used_by_prediction(self):
         cleaned = data_cleaner_agent({
             "raw_df": pd.DataFrame({
                 "age": [20, 30, 40], "city": ["01", "10", "02"], "target": [0, 1, 0],
@@ -286,7 +286,10 @@ class TestValidateInputSchema:
             "logs": [],
         })
         report = cleaned["cleaning_report"]
-        assert isinstance(report["input_schema"], str)
+        assert report["input_schema"] == {
+            "age": {"dtype": "numeric", "min": 20.0, "max": 40.0},
+            "city": {"dtype": "category", "allowed": ["01", "02", "10"]},
+        }
         package = make_package(cleaning_report=report)
 
         assert _build_prediction_frame(package, {"age": "30", "city": "01"}).iloc[0].to_dict() == {

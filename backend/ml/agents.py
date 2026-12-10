@@ -30,7 +30,6 @@ import warnings
 warnings.filterwarnings('ignore')
 
 from ml.agent_state import AgentState
-from ml.input_schema import build_input_schema
 
 RETRY_SCORE_THRESHOLD = 0.60
 MAX_RETRIES = 2
@@ -407,7 +406,7 @@ def data_cleaner_agent(state: AgentState) -> AgentState:
                 if not numeric.empty:
                     spec.update(min=float(numeric.min()), max=float(numeric.max()))
             input_specs[col] = spec
-        report["input_schema"] = build_input_schema(input_specs).to_yaml()
+        report["input_schema"] = input_specs
         _log(state, f"Inferred input schema for {len(input_specs)} features ✓")
 
         state["cleaned_df"]      = df
