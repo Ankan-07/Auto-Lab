@@ -22,6 +22,22 @@ class Settings(BaseSettings):
     OPENAI_API_KEY:    str = ""
     LLM_MODEL_NAME:    str = "gpt-4o-mini"
 
+    # Supabase Storage (Free Tier)
+    SUPABASE_URL: str = ""
+    SUPABASE_SERVICE_ROLE_KEY: str = ""
+    SUPABASE_DATASETS_BUCKET: str = "datasets"
+    SUPABASE_MODELS_BUCKET: str = "models"
+
+    MODEL_S3_BUCKET: str = ""
+    MODEL_S3_ENDPOINT_URL: str = ""
+    MODEL_S3_REGION: str = "us-east-1"
+    MODEL_S3_ACCESS_KEY_ID: str = ""
+    MODEL_S3_SECRET_ACCESS_KEY: str = ""
+
+    # Rate Limiting
+    RATE_LIMIT_WINDOW_SECONDS: int = 60
+    RATE_LIMIT_MAX_REQUESTS: int = 60
+
     
     class Config:
         env_file = ".env"

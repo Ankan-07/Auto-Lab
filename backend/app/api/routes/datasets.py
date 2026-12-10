@@ -12,7 +12,7 @@ from app.models.user import User
 from app.models.dataset import Dataset
 from app.models.job import Job
 from app.schemas.dataset import DatasetResponse, JobResponse, UploadResponse
-from app.services.storage import save_file, delete_file
+from app.services.storage import delete_file, ensure_dataset_on_disk, save_file_bytes
 
 router = APIRouter(prefix="/datasets", tags=["Datasets"])
 
@@ -103,15 +103,14 @@ async def upload_dataset(
                 )
                 )
 
-    await file.seek(0)
     unique_filename = f"{uuid.uuid4()}_{file.filename}"
-    file_path       = save_file(file, unique_filename)
+    file_path, uploaded = save_file_bytes(unique_filename, content)
 
     dataset = Dataset(
         user_id       = current_user.id,
         name          = file.filename,
         file_path     = file_path,
-        file_content  = content,
+        file_content  = None if uploaded else content,
         file_size     = file_size,
         row_count     = row_count,
         column_count  = column_count,
@@ -155,24 +154,19 @@ def retrain_dataset(
     if not dataset:
         raise HTTPException(status_code=404, detail="Dataset not found")
 
-    file_exists = os.path.exists(dataset.file_path)
-
-    if not file_exists:
-        if dataset.file_content:
-            os.makedirs(os.path.dirname(dataset.file_path), exist_ok=True)
-            with open(dataset.file_path, "wb") as f:
-                f.write(dataset.file_content)
-        else:
-            raise HTTPException(
-                status_code=409,
-                detail={
-                    "error":         "file_not_on_disk",
-                    "message":       "File not found on server disk and this older dataset has no persisted copy. Please re-upload.",
-                    "dataset_name":  dataset.name,
-                    "target_column": dataset.target_column,
-                    "columns":       dataset.columns,
-                }
-            )
+    try:
+        ensure_dataset_on_disk(dataset.file_path, dataset.file_content)
+    except FileNotFoundError:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "error":         "file_not_on_disk",
+                "message":       "File not found on server disk, Supabase storage, or database. Please re-upload.",
+                "dataset_name":  dataset.name,
+                "target_column": dataset.target_column,
+                "columns":       dataset.columns,
+            }
+        )
 
     if not current_user.is_pro:
         from app.core.config import settings
@@ -399,6 +393,7 @@ def delete_dataset(
     ).first()
     if not dataset:
         raise HTTPException(status_code=404, detail="Dataset not found")
-    delete_file(dataset.file_path)
+    file_path = dataset.file_path
     db.delete(dataset)
     db.commit()
+    delete_file(file_path)

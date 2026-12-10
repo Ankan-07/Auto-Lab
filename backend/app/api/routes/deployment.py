@@ -1,4 +1,3 @@
-import os
 import time
 import uuid
 import pickle
@@ -22,11 +21,9 @@ from app.schemas.deployment import (
     PredictRequest, PredictionResult
 )
 from app.services.llm import explain_prediction as _llm_explain_prediction
+from app.services.storage import ensure_model_on_disk, is_model_object_key, upload_model_artifact
 
 router = APIRouter(prefix="/deploy", tags=["Deployment"])
-
-RATE_LIMIT_WINDOW_SECONDS = 60
-RATE_LIMIT_MAX_REQUESTS = 60
 
 
 def _get_redis() -> redis_lib.Redis:
@@ -51,8 +48,8 @@ def _check_rate_limit(identifier: str):
     key = f"rl:{identifier}"
     count = r.incr(key)
     if count == 1:
-        r.expire(key, RATE_LIMIT_WINDOW_SECONDS)
-    if count > RATE_LIMIT_MAX_REQUESTS:
+        r.expire(key, settings.RATE_LIMIT_WINDOW_SECONDS)
+    if count > settings.RATE_LIMIT_MAX_REQUESTS:
         ttl = r.ttl(key)
         raise HTTPException(
             status_code=429,
@@ -72,35 +69,26 @@ def _log_prediction(
     latency_ms: float,
     source: str,
 ):
+    db.add(PredictionLog(
+        deployed_model_id=deployed_model_id,
+        api_key_id=api_key_id,
+        user_id=user_id,
+        inputs=inputs,
+        prediction={"value": prediction},
+        probability=probability,
+        latency_ms=latency_ms,
+        source=source,
+    ))
+
+
+def _restore_model_file(model_record: DeployedModel) -> str:
     try:
-        log = PredictionLog(
-            deployed_model_id=deployed_model_id,
-            api_key_id=api_key_id,
-            user_id=user_id,
-            inputs=inputs,
-            prediction={"value": prediction},
-            probability=probability,
-            latency_ms=latency_ms,
-            source=source,
-        )
-        db.add(log)
-        db.commit()
-    except Exception:
-        db.rollback()
-
-
-def _restore_model_file(model_record):
-    if os.path.exists(model_record.model_path):
-        return
-    if model_record.model_blob:
-        os.makedirs(os.path.dirname(model_record.model_path), exist_ok=True)
-        with open(model_record.model_path, "wb") as f:
-            f.write(model_record.model_blob)
-        return
-    raise HTTPException(
-        status_code=500,
-        detail="Model file not found on disk and no persisted model artifact is available. Please redeploy or retrain."
-    )
+        return ensure_model_on_disk(model_record.model_path, model_record.model_blob)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=500,
+            detail="Model artifact is unavailable. Please try again or contact support."
+        ) from exc
 
 
 def _validate_input_schema(input_schema: dict, request_data: dict):
@@ -436,16 +424,8 @@ def deploy_model(
         raise HTTPException(status_code=400, detail="No results found for this job")
 
     model_path = result.get("model_path")
-    if not model_path or not os.path.exists(model_path):
-        if job.model_blob and model_path:
-            os.makedirs(os.path.dirname(model_path), exist_ok=True)
-            with open(model_path, "wb") as f:
-                f.write(job.model_blob)
-        else:
-            raise HTTPException(
-                status_code=400,
-                detail="Trained model artifact not found. Please retrain the model first."
-            )
+    if not model_path:
+        raise HTTPException(status_code=400, detail="No model path found in job results.")
 
     existing = db.query(DeployedModel).filter(
         DeployedModel.job_id    == request.job_id,
@@ -472,10 +452,21 @@ def deploy_model(
 
     metrics    = result.get("best_metrics") or {}
     accuracy   = metrics.get("accuracy") or metrics.get("r2_score")
-    model_blob = job.model_blob
-    if not model_blob and model_path and os.path.exists(model_path):
-        with open(model_path, "rb") as f:
-            model_blob = f.read()
+    try:
+        local_model_path = ensure_model_on_disk(model_path, job.model_blob)
+        if settings.MODEL_S3_BUCKET and not is_model_object_key(model_path):
+            model_path = upload_model_artifact(local_model_path)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=400, detail="Trained model artifact is missing.") from exc
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail="Model artifact storage is unavailable.") from exc
+
+    model_blob = None
+    if not is_model_object_key(model_path):
+        model_blob = job.model_blob
+        if not model_blob and not result.get("model_storage_key"):
+            with open(local_model_path, "rb") as f:
+                model_blob = f.read()
 
     deployed = DeployedModel(
         user_id       = current_user.id,
@@ -493,8 +484,7 @@ def deploy_model(
         is_active     = True,
     )
     db.add(deployed)
-    db.commit()
-    db.refresh(deployed)
+    db.flush()
 
     raw_key = f"al_live_{uuid.uuid4().hex}"
     api_key = APIKey(
@@ -569,8 +559,7 @@ def get_deployed_model(
 
     input_features = model.features
     try:
-        _restore_model_file(model)
-        with open(model.model_path, "rb") as f:
+        with open(_restore_model_file(model), "rb") as f:
             package = pickle.load(f)
         input_features = package.get("input_features") or model.features
     except Exception:
@@ -609,9 +598,7 @@ def predict(
     if not model_record:
         raise HTTPException(status_code=404, detail="Model not found")
 
-    _restore_model_file(model_record)
-
-    with open(model_record.model_path, "rb") as f:
+    with open(_restore_model_file(model_record), "rb") as f:
         package = pickle.load(f)
 
     model        = package["model"]
@@ -640,6 +627,7 @@ def predict(
         prediction_val   = prediction_index
     else:
         prediction_val = float(round(float(prediction), 4))
+    latency_ms = (time.perf_counter() - t0) * 1000.0
 
     shap_explanation = _compute_shap(model, input_arr, features, problem_type)
 
@@ -653,7 +641,6 @@ def predict(
     )
 
     model_record.call_count += 1
-    db.commit()
 
     _log_prediction(
         db,
@@ -663,9 +650,10 @@ def predict(
         inputs=request.data,
         prediction=prediction_val,
         probability=probability,
-        latency_ms=(time.perf_counter() - t0) * 1000.0,
+        latency_ms=latency_ms,
         source="ui",
     )
+    db.commit()
 
     return PredictionResult(
         prediction        = prediction_val,
@@ -703,9 +691,7 @@ def public_predict(
     if not model_record:
         raise HTTPException(status_code=404, detail="Model not found")
 
-    _restore_model_file(model_record)
-
-    with open(model_record.model_path, "rb") as f:
+    with open(_restore_model_file(model_record), "rb") as f:
         package = pickle.load(f)
 
     model        = package["model"]
@@ -723,6 +709,7 @@ def public_predict(
     if problem_type == "classification" and hasattr(model, "predict_proba"):
         proba       = model.predict_proba(input_arr)[0]
         probability = float(max(proba))
+    latency_ms = (time.perf_counter() - t0) * 1000.0
 
     shap_explanation = _compute_shap(model, input_arr, features, problem_type)
     for item in shap_explanation:
@@ -743,7 +730,6 @@ def public_predict(
     key_record.call_count   += 1
     key_record.last_used_at  = datetime.utcnow()
     model_record.call_count += 1
-    db.commit()
 
     _log_prediction(
         db,
@@ -753,9 +739,10 @@ def public_predict(
         inputs=request.data,
         prediction=prediction_value,
         probability=probability,
-        latency_ms=(time.perf_counter() - t0) * 1000.0,
+        latency_ms=latency_ms,
         source="api",
     )
+    db.commit()
 
     return {
         "prediction":       prediction_value,

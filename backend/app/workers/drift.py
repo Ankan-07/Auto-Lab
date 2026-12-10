@@ -69,16 +69,18 @@ def _baseline_for_feature(job: Job, feature: str) -> np.ndarray | None:
         return None
     try:
         import os
-        if not os.path.exists(file_path):
+        from app.services.storage import ensure_dataset_on_disk
+        local_path = ensure_dataset_on_disk(file_path, getattr(dataset, "file_content", None))
+        if not local_path or not os.path.exists(local_path):
             return None
-        if file_path.lower().endswith(".csv"):
-            df = pd.read_csv(file_path, usecols=lambda c: c == feature)
-        elif file_path.lower().endswith((".xlsx", ".xls")):
-            df = pd.read_excel(file_path, usecols=[feature])
-        elif file_path.lower().endswith(".parquet"):
-            df = pd.read_parquet(file_path, columns=[feature])
+        if local_path.lower().endswith(".csv"):
+            df = pd.read_csv(local_path, usecols=lambda c: c == feature)
+        elif local_path.lower().endswith((".xlsx", ".xls")):
+            df = pd.read_excel(local_path, usecols=[feature])
+        elif local_path.lower().endswith(".parquet"):
+            df = pd.read_parquet(local_path, columns=[feature])
         else:
-            df = pd.read_csv(file_path, usecols=lambda c: c == feature)
+            df = pd.read_csv(local_path, usecols=lambda c: c == feature)
         if feature not in df.columns:
             return None
         values = pd.to_numeric(df[feature], errors="coerce").to_numpy()

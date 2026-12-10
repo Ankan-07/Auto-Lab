@@ -108,6 +108,18 @@ RAZORPAY_KEY_ID=your-razorpay-key-id
 RAZORPAY_KEY_SECRET=your-razorpay-key-secret
 ```
 
+Configure the API and Celery worker with the same private S3-compatible bucket settings.
+
+```env
+MODEL_S3_BUCKET=autolab-models
+MODEL_S3_REGION=us-east-1
+MODEL_S3_ENDPOINT_URL=
+MODEL_S3_ACCESS_KEY_ID=
+MODEL_S3_SECRET_ACCESS_KEY=
+```
+
+For AWS S3, leave the endpoint blank and use the bucket's region. Blank credentials use the AWS SDK credential chain. For R2, MinIO, or Supabase Storage, set the provider's endpoint and region and supply its S3 credentials. Keep the bucket private and restrict writes to AutoLab because inference loads stored pickle files.
+
 For Vercel frontend, set:
 
 ```env
@@ -138,11 +150,23 @@ curl -X POST "http://localhost:8000/deploy/v1/predict?api_key=YOUR_API_KEY" \
 
 Marketplace users should click `Use API` on a marketplace model to generate their own key for that model.
 
+## Database migration
+
+Run the prediction log migration against an initialized AutoLab database. For a fresh database, start the API once to initialize the base schema. The migration also registers databases where API startup already created the log table.
+
+```bash
+cd backend
+python -m alembic upgrade head
+```
+
+Each successful UI or API prediction records the submitted inputs, output, probability when available, and inference latency in `prediction_logs`.
+Downgrading this Alembic revision preserves the table and its prediction history so earlier API versions can continue using it.
+
 ---
 
 ## Notes
 
-- Render free instances have ephemeral local disk, so the app stores uploaded dataset bytes and trained model artifacts in PostgreSQL as a fallback.
+- With `MODEL_S3_BUCKET` configured, newly trained and deployed models store an object key and leave the artifact blob empty. Inference downloads missing artifacts into its local cache. Existing deployments still resolve legacy paths and database blobs. Runs without S3 configuration retain the existing artifact fallback.
 - Older datasets/models created before artifact persistence may still require re-upload/retrain.
 - Raw API keys cannot be recovered after creation because new keys are hashed.
 - Public prediction is rate-limited per API key.

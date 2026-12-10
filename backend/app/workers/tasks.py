@@ -1,10 +1,12 @@
 import os
 from app.workers.celery_app import celery_app
+from app.core.config import settings
 from app.core.database import SessionLocal
 from app.models.job import Job
 from app.models.dataset import Dataset
 from ml.graph import run_agentic_pipeline
 from datetime import datetime
+from app.services.storage import ensure_dataset_on_disk, upload_legacy_model_artifact, upload_model_artifact
 
 
 def update_job(db, job_id: int, **kwargs):
@@ -16,17 +18,16 @@ def _run_training(job_id: int):
     db = SessionLocal()
     try:
         job     = db.query(Job).filter(Job.id == job_id).first()
+        if not job:
+            return
         dataset = db.query(Dataset).filter(
             Dataset.id == job.dataset_id
         ).first()
 
-        if not job or not dataset:
+        if not dataset:
             return
 
-        if not os.path.exists(dataset.file_path) and dataset.file_content:
-            os.makedirs(os.path.dirname(dataset.file_path), exist_ok=True)
-            with open(dataset.file_path, "wb") as f:
-                f.write(dataset.file_content)
+        local_dataset_path = ensure_dataset_on_disk(dataset.file_path, dataset.file_content)
 
         logs = ["🚀 Training job started..."]
 
@@ -65,16 +66,24 @@ def _run_training(job_id: int):
         )
 
         results = run_agentic_pipeline(
-            file_path=dataset.file_path,
+            file_path=local_dataset_path,
             target_column=dataset.target_column,
             log_callback=smart_log
         )
 
         model_path = results.get("model_path") if results else None
         model_blob = None
-        if model_path and os.path.exists(model_path):
-            with open(model_path, "rb") as f:
-                model_blob = f.read()
+        if settings.MODEL_S3_BUCKET:
+            if not model_path or not os.path.isfile(model_path):
+                raise FileNotFoundError("Training did not produce a model artifact.")
+            results["model_path"] = upload_model_artifact(model_path)
+        elif model_path and os.path.isfile(model_path):
+            storage_key = upload_legacy_model_artifact(model_path)
+            if storage_key:
+                results["model_storage_key"] = storage_key
+            else:
+                with open(model_path, "rb") as f:
+                    model_blob = f.read()
 
         update_job(db, job_id,
             status="completed",
@@ -90,6 +99,7 @@ def _run_training(job_id: int):
         log_and_save("🎉 Training complete!")
 
     except Exception as e:
+        db.rollback()
         db.query(Job).filter(Job.id == job_id).update({
             "status": "failed",
             "stage":  "failed",
