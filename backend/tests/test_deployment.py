@@ -36,6 +36,7 @@ from app.api.routes.deployment import (
 )
 from app.services import llm
 from ml.agents import data_cleaner_agent
+from ml.input_schema import build_input_schema
 
 
 # ---------------------------------------------------------------------------
@@ -259,6 +260,21 @@ class TestValidateInputSchema:
         with pytest.raises(HTTPException) as exc:
             _validate_input_schema(schema, {"city": "paris"})
         assert exc.value.status_code == 400
+
+    def test_existing_yaml_schema_still_validates_predictions(self):
+        schema = build_input_schema({
+            "age": {"dtype": "numeric", "min": 20, "max": 40},
+            "city": {"dtype": "category", "allowed": ["01", "10"]},
+        }).to_yaml()
+
+        _validate_input_schema(schema, {"age": "30", "city": "01"})
+        _validate_input_schema(schema, {"city": "10"})
+
+        for inputs, column in [({"age": 99}, "age"), ({"city": "03"}, "city")]:
+            with pytest.raises(HTTPException) as exc:
+                _validate_input_schema(schema, inputs)
+            assert exc.value.status_code == 400
+            assert exc.value.detail["failures"][0]["column"] == column
 
     def test_training_schema_round_trips_through_prediction(self):
         cleaned = data_cleaner_agent({
