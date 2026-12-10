@@ -4,8 +4,10 @@ import pickle
 import hashlib
 import numpy as np
 import pandas as pd
+import pandera as pa
 from datetime import datetime
 from fastapi import APIRouter, Depends, HTTPException
+from io import StringIO
 from sqlalchemy.orm import Session
 from typing import List
 import redis as redis_lib
@@ -22,6 +24,7 @@ from app.schemas.deployment import (
 )
 from app.services.llm import explain_prediction as _llm_explain_prediction
 from app.services.storage import ensure_model_on_disk, is_model_object_key, upload_model_artifact
+from ml.input_schema import build_input_schema
 
 router = APIRouter(prefix="/deploy", tags=["Deployment"])
 
@@ -91,58 +94,26 @@ def _restore_model_file(model_record: DeployedModel) -> str:
         ) from exc
 
 
-def _validate_input_schema(input_schema: dict, request_data: dict):
-    """
-    Validates raw prediction inputs against the Pandera-style schema captured
-    by data_cleaner_agent at training time. Raises HTTP 400 on any mismatch.
-    """
+def _validate_input_schema(input_schema: str | dict, request_data: dict):
     if not input_schema:
         return
 
-    try:
-        import pandera as pa
-        from pandera import Column, DataFrameSchema, Check
-    except ImportError:
+    if isinstance(input_schema, str):
+        schema = pa.DataFrameSchema.from_yaml(StringIO(input_schema))
+    else:
+        schema = build_input_schema(input_schema)
+
+    supplied = {name: request_data[name] for name in schema.columns if name in request_data}
+    if not supplied:
         return
 
-    columns: dict = {}
-    for col, spec in input_schema.items():
-        if col not in request_data:
-            continue
-        dtype = spec.get("dtype")
-        checks = []
-        if dtype == "numeric":
-            if "min" in spec and spec["min"] is not None:
-                checks.append(Check.greater_than_or_equal_to(spec["min"]))
-            if "max" in spec and spec["max"] is not None:
-                checks.append(Check.less_than_or_equal_to(spec["max"]))
-            columns[col] = Column(float, checks=checks, nullable=True, coerce=True)
-        elif dtype == "category":
-            allowed = spec.get("allowed") or []
-            if allowed:
-                columns[col] = Column(
-                    str,
-                    checks=Check.isin([str(v) for v in allowed]),
-                    nullable=True,
-                    coerce=True,
-                )
-        elif dtype == "string":
-            columns[col] = Column(str, nullable=True, coerce=True)
-
-    if not columns:
-        return
-
-    coerced = {}
-    for col in columns:
-        value = request_data.get(col)
-        coerced[col] = [None if value is None else value]
-    df = pd.DataFrame(coerced)
-
-    schema = DataFrameSchema(columns, strict=False)
     try:
-        schema.validate(df, lazy=True)
+        schema.validate(pd.DataFrame([supplied]), lazy=True)
     except pa.errors.SchemaErrors as exc:
-        failures = exc.failure_cases.head(5).to_dict(orient="records")
+        failures = (
+            exc.failure_cases[["column", "check", "failure_case"]]
+            .head(5).astype(str).to_dict(orient="records")
+        )
         raise HTTPException(
             status_code=400,
             detail={"message": "Input failed schema validation", "failures": failures},
@@ -172,21 +143,18 @@ def _build_prediction_frame(package: dict, request_data: dict):
         row = {}
         for feature in features:
             value = request_data[feature]
+            classes = label_classes_all.get(feature) or []
+            if isinstance(value, str) and value in classes:
+                row[feature] = float(classes.index(value))
+                continue
             try:
                 row[feature] = float(value)
             except (ValueError, TypeError):
-                # Label-encoded categoricals keep their raw column name, so
-                # callers may legitimately send the raw category string here.
-                classes = label_classes_all.get(feature) or []
-                value_str = str(value)
-                if value_str in classes:
-                    row[feature] = float(classes.index(value_str))
-                else:
-                    expected = f" or one of {classes}" if classes else ""
-                    raise HTTPException(
-                        status_code=400,
-                        detail=f"Feature '{feature}' must be numeric{expected}. Got: '{value}'."
-                    )
+                expected = f" or one of {classes}" if classes else ""
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Feature '{feature}' must be numeric{expected}. Got: '{value}'."
+                )
         df = pd.DataFrame([row])[features]
     else:
         # Reconstruction path: map raw (pre-engineering) inputs onto the

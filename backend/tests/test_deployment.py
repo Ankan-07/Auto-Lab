@@ -7,7 +7,7 @@ Focuses on the request-shaping logic that guards the prediction endpoints:
     replay, and error paths
   - _hash_api_key() / _api_key_preview()
   - _rule_based_plain_english() explanation fallback
-  - _validate_input_schema() (skipped gracefully if pandera is absent)
+  - _validate_input_schema() for new YAML and legacy schemas
 
 No database, Redis, or network is required — everything runs on dicts
 and DataFrames.
@@ -35,6 +35,7 @@ from app.api.routes.deployment import (
     _validate_input_schema,
 )
 from app.services import llm
+from ml.agents import data_cleaner_agent
 
 
 # ---------------------------------------------------------------------------
@@ -236,7 +237,7 @@ class TestBuildPredictionFrameOHE:
 
 
 # ---------------------------------------------------------------------------
-# Input schema validation (pandera, optional dependency)
+# Input schema validation
 # ---------------------------------------------------------------------------
 
 class TestValidateInputSchema:
@@ -244,23 +245,44 @@ class TestValidateInputSchema:
         _validate_input_schema({}, {"age": 40})  # must not raise
 
     def test_numeric_input_within_range_passes(self):
-        pytest.importorskip("pandera")
         schema = {"age": {"dtype": "numeric", "min": 0, "max": 120}}
         _validate_input_schema(schema, {"age": 40})  # within range
 
     def test_out_of_range_numeric_raises_400(self):
-        pytest.importorskip("pandera")
         schema = {"age": {"dtype": "numeric", "min": 0, "max": 120}}
         with pytest.raises(HTTPException) as exc:
             _validate_input_schema(schema, {"age": 999})
         assert exc.value.status_code == 400
 
     def test_disallowed_category_raises_400(self):
-        pytest.importorskip("pandera")
         schema = {"city": {"dtype": "category", "allowed": ["delhi", "pune"]}}
         with pytest.raises(HTTPException) as exc:
             _validate_input_schema(schema, {"city": "paris"})
         assert exc.value.status_code == 400
+
+    def test_training_schema_round_trips_through_prediction(self):
+        cleaned = data_cleaner_agent({
+            "raw_df": pd.DataFrame({
+                "age": [20, 30, 40], "city": ["01", "10", "02"], "target": [0, 1, 0],
+            }),
+            "target_column": "target",
+            "llm_strategy": {"high_cardinality_columns": ["city"]},
+            "logs": [],
+        })
+        report = cleaned["cleaning_report"]
+        assert isinstance(report["input_schema"], str)
+        package = make_package(cleaning_report=report)
+
+        assert _build_prediction_frame(package, {"age": "30", "city": "01"}).iloc[0].to_dict() == {
+            "age": 30.0, "city": 0.0,
+        }
+        assert _build_prediction_frame(package, {"city": "10"}).iloc[0]["age"] == 30.0
+
+        for inputs, field in [({"age": "30kg"}, "age"), ({"age": 99}, "age"), ({"city": "03"}, "city")]:
+            with pytest.raises(HTTPException) as exc:
+                _build_prediction_frame(package, inputs)
+            assert exc.value.status_code == 400
+            assert exc.value.detail["failures"][0]["column"] == field
 
 
 # ---------------------------------------------------------------------------

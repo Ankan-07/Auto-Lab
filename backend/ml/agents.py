@@ -30,6 +30,7 @@ import warnings
 warnings.filterwarnings('ignore')
 
 from ml.agent_state import AgentState
+from ml.input_schema import build_input_schema
 
 RETRY_SCORE_THRESHOLD = 0.60
 MAX_RETRIES = 2
@@ -390,36 +391,24 @@ def data_cleaner_agent(state: AgentState) -> AgentState:
         report["final_columns"] = len(df.columns)
         report["cleaned_feature_columns"] = [c for c in df.columns if c != target]
 
-        # Build a Pandera input schema based on the RAW feature columns so the
-        # deployment layer can validate user-supplied prediction inputs before
-        # we run them through the encoding pipeline.
-        try:
-            raw_df = state["raw_df"]
-            input_schema: dict = {}
-            for col in report["raw_feature_columns"]:
-                if col not in raw_df.columns:
-                    continue
-                series = raw_df[col]
-                spec: dict = {"nullable": True}
-                if col in report.get("ohe_categories", {}):
-                    spec["dtype"]        = "category"
-                    spec["allowed"]      = report["ohe_categories"][col]
-                elif col in report.get("label_classes", {}):
-                    spec["dtype"]        = "category"
-                    spec["allowed"]      = report["label_classes"][col]
-                elif series.dtype == "object":
-                    spec["dtype"]        = "string"
-                else:
-                    spec["dtype"]        = "numeric"
-                    numeric = pd.to_numeric(series, errors="coerce").dropna()
-                    if len(numeric):
-                        spec["min"] = float(numeric.min())
-                        spec["max"] = float(numeric.max())
-                input_schema[col] = spec
-            report["input_schema"] = input_schema
-            _log(state, f"Inferred input schema for {len(input_schema)} features ✓")
-        except Exception as exc:
-            _log(state, f"⚠️ Input schema inference skipped: {exc}")
+        # Validate raw values at inference before encoding or feature engineering.
+        input_specs = {}
+        for col in report["raw_feature_columns"]:
+            series = state["raw_df"][col]
+            categories = report["ohe_categories"].get(col) or report["label_classes"].get(col)
+            if categories:
+                spec = {"dtype": "category", "allowed": categories}
+            elif series.dtype == "object":
+                spec = {"dtype": "string"}
+            else:
+                spec = {"dtype": "numeric"}
+                numeric = pd.to_numeric(series, errors="coerce")
+                numeric = numeric[np.isfinite(numeric)]
+                if not numeric.empty:
+                    spec.update(min=float(numeric.min()), max=float(numeric.max()))
+            input_specs[col] = spec
+        report["input_schema"] = build_input_schema(input_specs).to_yaml()
+        _log(state, f"Inferred input schema for {len(input_specs)} features ✓")
 
         state["cleaned_df"]      = df
         state["cleaning_report"] = report

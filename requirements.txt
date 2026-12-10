@@ -20,7 +20,7 @@ xgboost==2.0.3
 lightgbm==4.3.0
 shap==0.45.0
 imbalanced-learn==0.12.3
-pandera==0.20.3
+pandera[io]==0.20.3
 langgraph==0.1.19
 langchain==0.2.6
 langchain-core==0.2.38

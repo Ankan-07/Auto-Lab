@@ -1,5 +1,6 @@
 import {  useState } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
+import { isAxiosError } from 'axios'
 import DashboardLayout from '../components/DashboardLayout'
 import api from '../services/api'
 
@@ -16,6 +17,11 @@ interface DeployedModel {
   call_count:   number
   api_key?:     string | null
   api_key_preview?: string | null
+}
+
+type PredictionErrorDetail = string | {
+  message: string
+  failures?: { column: string; check: string; failure_case: string }[]
 }
 
 export default function Deploy() {
@@ -67,15 +73,22 @@ export default function Deploy() {
     setPredError('')
     setPredResult(null)
     try {
-      const data: Record<string, any> = {}
-      Object.entries(predInputs).forEach(([key, val]) => {
-        const num = parseFloat(val)
-        data[key] = isNaN(num) ? val : num
-      })
-      const res = await api.post(`/deploy/predict/${deployed.id}`, { data })
+      const res = await api.post(`/deploy/predict/${deployed.id}`, { data: predInputs })
       setPredResult(res.data)
-    } catch (err: any) {
-      setPredError(err.response?.data?.detail || 'Prediction failed')
+    } catch (err: unknown) {
+      const detail = isAxiosError<{ detail?: PredictionErrorDetail }>(err)
+        ? err.response?.data?.detail
+        : undefined
+      if (typeof detail === 'string') {
+        setPredError(detail)
+      } else if (detail?.message) {
+        const failures = detail.failures?.map(({ column, check, failure_case }) =>
+          `${column}: ${failure_case} (${check})`,
+        ) ?? []
+        setPredError([detail.message, ...failures].join(' · '))
+      } else {
+        setPredError('Prediction failed')
+      }
     } finally {
       setPredicting(false)
     }
