@@ -1,37 +1,37 @@
 # AutoLab
 
-An AutoML platform for training, explaining, deploying, and sharing machine-learning models from tabular datasets.
+[![Backend CI](https://github.com/Ankan-07/Auto-Lab/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Ankan-07/Auto-Lab/actions/workflows/ci.yml)
+![Python 3.11](https://img.shields.io/badge/Python-3.11-3776AB)
 
-Upload a dataset, let the backend train and compare models, inspect the results, then deploy the best model as a REST API.
-
----
-
-## Live Links
-
-- Frontend: https://autolab.vercel.app
-- Backend API: https://autolab.onrender.com
-- API docs: https://autolab.onrender.com/docs
-
+AutoLab turns a tabular dataset into a deployed prediction API. Upload data, choose a target column, compare candidate models, and deploy the selected model from the dashboard.
 
 ---
 
 ## Features
 
-- Authentication with JWT access and refresh tokens
-- Multi-format upload: CSV, Excel, JSON, Parquet, and TSV
-- Dataset caching with force retrain support
-- Automatic classification/regression detection
-- Agentic ML pipeline using LangGraph
-- Model comparison across multiple algorithms
-- Hyperparameter tuning
-- SHAP-based explanations and plain-English prediction explanations
-- Classification confusion matrix on results page
-- One-click deployment as a REST prediction API
-- OHE-aware prediction tester for newly trained models
-- API key hashing for new keys
-- Basic per-key rate limiting for public prediction APIs
-- Marketplace with model descriptions and per-user API key generation
-- Render/Vercel deployment-ready setup
+1. **Train from a tabular upload.** AutoLab detects classification or regression and builds a candidate pool of 8–11 algorithms, depending on problem type and dataset size. LangGraph can retry feature engineering up to twice when the best initial score is below 0.60.
+2. **Compare runs.** The Experiments page lists dataset names, scores, and training times and plots the top 10 by score. The tuner uses three-fold randomized search with a budget of 3, 8, or 20 trials per eligible candidate.
+3. **Deploy and explain predictions.** Deploy a selected model as a REST endpoint with a hashed API key and a Redis-backed rate limit. Pandera validates supported raw inputs. The prediction response includes SHAP contributions when available and a plain-English explanation, with optional OpenAI generation and a rule-based fallback.
+4. **Monitor input drift.** The daily worker compares seven days of successful public predictions against the training baseline. It flags a numeric feature when PSI exceeds 0.2 and at least 30 usable values are available. Models and APIs display the warning. Retraining is manual.
+5. **Reuse artifacts and share deployments.** The API can restore trained model packages from S3-compatible object storage when configured. The marketplace lets users obtain their own API key for a published model.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    UI[React dashboard] <-->|Upload, deploy, results and drift status| API[FastAPI]
+    Client[API client] <-->|Prediction with API key| API
+    API -->|Queue training and rate-limit predictions| Redis[(Redis)]
+    Beat[Celery Beat] -->|Queue daily drift check| Redis
+    Redis -->|Deliver tasks| Worker[Celery worker]
+    Worker -->|Train and compare models| Graph[LangGraph AutoML]
+    API <-->|Users, datasets, deployments and prediction logs| DB[(PostgreSQL)]
+    Worker <-->|Job results, training baselines and drift reports| DB
+    Worker -->|Store trained model packages| Artifacts[(Artifact storage)]
+    API -->|Load packages for inference| Artifacts
+```
+
+The API and worker use a local cache and can store model packages in an S3-compatible bucket. The database can supply legacy artifacts and packages from runs without object storage configured.
 
 ---
 
@@ -43,7 +43,8 @@ Upload a dataset, let the backend train and compare models, inspect the results,
 | Backend | FastAPI, Python 3.11 |
 | Database | PostgreSQL |
 | Cache / Queue | Redis |
-| Background Jobs | Celery |
+| Background Jobs | Celery and Celery Beat |
+| Model Artifacts | Local cache, PostgreSQL fallback, optional S3-compatible storage |
 | ML Engine | scikit-learn, XGBoost, LightGBM, SHAP |
 | Agent Workflow | LangGraph, LangChain |
 | Payments | Razorpay |
@@ -55,27 +56,29 @@ Upload a dataset, let the backend train and compare models, inspect the results,
 
 ### Prerequisites
 
-- Docker Desktop
-- Node.js 18+
+- Docker Desktop with the Linux engine running
+- Node.js 22.12 or later
 - Git
 
 ### Start backend, database, Redis, and Celery
 
+Create `backend/.env` using the settings below, then run from the repository root.
+
 ```bash
-docker-compose up --build
+docker compose up --build -d
+curl --fail --retry 15 --retry-delay 2 --retry-all-errors http://localhost:8000/ready
+docker compose exec backend python -m alembic upgrade head
 ```
 
-Backend runs at:
+Compose starts one Celery Beat scheduler. At 00:00 UTC each day, it queues a check of the past seven days of successful public prediction inputs. Models and APIs show drift warnings, and retraining stays manual.
 
-```text
-http://localhost:8000
+For a deployment outside Compose, run one scheduler alongside the existing Celery worker with the same application environment and Redis broker.
+
+```bash
+celery -A app.workers.celery_app beat --loglevel=info
 ```
 
-API docs run at:
-
-```text
-http://localhost:8000/docs
-```
+The API provides `/health` for liveness and `/ready` for PostgreSQL and Redis readiness. [Local API docs](http://localhost:8000/docs)
 
 ### Start frontend
 
@@ -85,17 +88,21 @@ npm install
 npm run dev
 ```
 
-Frontend runs at:
+Open the dashboard, register a test account, upload a CSV, select its target column, and deploy a completed training run from Models. [Local dashboard](http://localhost:5173)
 
-```text
-http://localhost:5173
+To check drift immediately after sending public predictions, run the scheduled task directly.
+
+```bash
+docker compose exec celery_worker python -c "from app.workers.drift import check_drift_for_all_models; print(check_drift_for_all_models())"
 ```
+
+In an isolated local smoke test, 40 public predictions with inputs concentrated at one end of a synthetic training range produced a PSI of 12.4338 for `age`. Both dashboard pages displayed the warning.
 
 ---
 
 ## Environment Variables
 
-Create `backend/.env`:
+Create `backend/.env` for Docker Compose.
 
 ```env
 DATABASE_URL=postgresql://omniml_user:omniml_pass@db:5432/omniml_db
@@ -104,8 +111,7 @@ SECRET_KEY=your-secret-key-here
 ALGORITHM=HS256
 ACCESS_TOKEN_EXPIRE_MINUTES=15
 REFRESH_TOKEN_EXPIRE_DAYS=7
-RAZORPAY_KEY_ID=your-razorpay-key-id
-RAZORPAY_KEY_SECRET=your-razorpay-key-secret
+OPENAI_API_KEY=
 ```
 
 Configure the API and Celery worker with the same private S3-compatible bucket settings.
@@ -120,13 +126,11 @@ MODEL_S3_SECRET_ACCESS_KEY=
 
 For AWS S3, leave the endpoint blank and use the bucket's region. Blank credentials use the AWS SDK credential chain. For R2, MinIO, or Supabase Storage, set the provider's endpoint and region and supply its S3 credentials. Keep the bucket private and restrict writes to AutoLab because inference loads stored pickle files.
 
-For Vercel frontend, set:
+For a separately hosted frontend, point `VITE_API_URL` at its API and add the frontend's origin to FastAPI's CORS configuration. The checked-in API configuration allows `http://localhost:5173` for local development.
 
 ```env
-VITE_API_URL=https://ml-foundry.onrender.com
+VITE_API_URL=http://localhost:8000
 ```
-
-Use your actual Render backend URL if it differs.
 
 ---
 
@@ -134,13 +138,7 @@ Use your actual Render backend URL if it differs.
 
 After deploying a model, the app creates an API key. New keys are shown once, then stored hashed.
 
-Prediction endpoint:
-
-```text
-POST /deploy/v1/predict?api_key=YOUR_API_KEY
-```
-
-Example:
+Use the deployed model's feature names and supply values that match its input schema.
 
 ```bash
 curl -X POST "http://localhost:8000/deploy/v1/predict?api_key=YOUR_API_KEY" \
