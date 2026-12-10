@@ -1,6 +1,7 @@
 
-from typing import Optional
 import logging
+import math
+from typing import Optional
 
 from app.core.config import settings
 
@@ -29,6 +30,7 @@ def explain_prediction(
     prediction,
     probability: Optional[float],
     top_factors: list,
+    model_metrics: Optional[dict] = None,
 ) -> Optional[str]:
     if not is_llm_available():
         return None
@@ -45,6 +47,17 @@ def explain_prediction(
         if problem_type == "classification" and probability is not None
         else ""
     )
+    metric_names = (
+        ("accuracy", "f1_score", "precision", "recall")
+        if problem_type == "classification"
+        else ("r2_score", "rmse", "mae")
+    )
+    metrics = model_metrics or {}
+    metrics_str = ", ".join(
+        f"{name}={metrics[name]:.4g}"
+        for name in metric_names
+        if isinstance(metrics.get(name), (int, float)) and math.isfinite(metrics[name])
+    ) or "unavailable"
 
     user_prompt = (
         f"You are explaining a machine-learning prediction to a non-technical "
@@ -52,20 +65,23 @@ def explain_prediction(
         f"Model: {model_name}\n"
         f"Problem type: {problem_type}\n"
         f"Target variable: {target}\n"
+        f"Model evaluation metrics (aggregate): {metrics_str}\n"
         f"Prediction: {prediction}\n"
         f"{prob_line}"
         f"Top contributing features (by SHAP magnitude):\n{factors_str}\n\n"
         f"Write exactly two short sentences in plain business English. "
         f"First sentence: state the prediction and (if applicable) confidence. "
         f"Second sentence: explain which input(s) drove it most and which way. "
+        f"If no contributing features are available, say so without guessing. "
+        f"Use aggregate metrics only as context, never as confidence in this prediction. "
         f"Do not mention SHAP, models, or jargon. No bullet points."
     )
 
     try:
         chat = _build_chat()
         response = chat.invoke(user_prompt)
-        text = getattr(response, "content", None) or str(response)
-        return text.strip() if text else None
+        content = response.content
+        return (content.strip() or None) if isinstance(content, str) else None
     except Exception as exc:
         logger.warning("LLM explanation failed, falling back to rules: %s", exc)
         return None

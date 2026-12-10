@@ -19,6 +19,8 @@ categorical features are one-hot (dummy cols city_mumbai, ... when
 values become class indices).
 """
 
+from unittest.mock import Mock
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -27,10 +29,12 @@ from fastapi import HTTPException
 from app.api.routes.deployment import (
     _api_key_preview,
     _build_prediction_frame,
+    _generate_plain_english,
     _hash_api_key,
     _rule_based_plain_english,
     _validate_input_schema,
 )
+from app.services import llm
 
 
 # ---------------------------------------------------------------------------
@@ -317,3 +321,19 @@ class TestRuleBasedPlainEnglish:
         shap = [{"feature": "noise", "value": 1.0, "magnitude": 0.0, "direction": "increases"}]
         text = _rule_based_plain_english(1, shap, "classification", "churn", 0.9)
         assert "noise" not in text
+
+    def test_llm_uses_evaluation_metrics_and_falls_back_on_provider_failure(self, monkeypatch):
+        chat = Mock()
+        chat.invoke.return_value.content = "This customer is likely to leave. Their age raised the estimate."
+        monkeypatch.setattr(llm, "is_llm_available", lambda: True)
+        monkeypatch.setattr(llm, "_build_chat", lambda: chat)
+        args = (1, self.SHAP, "classification", "churn", 0.87)
+        kwargs = {"model_name": "Random Forest", "model_metrics": {"accuracy": 0.91, "f1_score": 0.89}}
+
+        assert _generate_plain_english(*args, **kwargs) == chat.invoke.return_value.content
+        prompt = chat.invoke.call_args.args[0]
+        for text in ("Random Forest", "churn", "accuracy=0.91", "f1_score=0.89", "age = 45.0", "87.0%"):
+            assert text in prompt
+
+        chat.invoke.side_effect = TimeoutError("provider unavailable")
+        assert _generate_plain_english(*args, **kwargs) == _rule_based_plain_english(*args)

@@ -341,6 +341,7 @@ def _generate_plain_english(
     problem_type: str, target: str,
     probability: float = None,
     model_name: str = "the model",
+    model_metrics: dict | None = None,
 ) -> str:
     llm_text = _llm_explain_prediction(
         model_name=model_name,
@@ -349,6 +350,7 @@ def _generate_plain_english(
         prediction=prediction,
         probability=probability,
         top_factors=shap_explanation or [],
+        model_metrics=model_metrics,
     )
     if llm_text:
         return llm_text
@@ -638,6 +640,7 @@ def predict(
         prediction_val, shap_explanation,
         problem_type, target, probability,
         model_name=model_name,
+        model_metrics=model_record.metrics,
     )
 
     model_record.call_count += 1
@@ -725,6 +728,7 @@ def public_predict(
         prediction_value, shap_explanation,
         problem_type, target, probability,
         model_name=package.get("model_name", "the model"),
+        model_metrics=model_record.metrics,
     )
 
     key_record.call_count   += 1
