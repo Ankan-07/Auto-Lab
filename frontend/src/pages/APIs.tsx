@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react'
 import DashboardLayout from '../components/DashboardLayout'
+import DriftBadge, { type ModelDrift } from '../components/DriftBadge'
 import api from '../services/api'
 
-interface DeployedModel {
+interface DeployedModel extends ModelDrift {
   id:           number
   name:         string
   model_name:   string
@@ -23,11 +24,11 @@ export default function APIs() {
   const [revealedId, setRevealedId] = useState<number | null>(null)
 
   useEffect(() => {
-    api.get('/deploy/models')
+    api.get<DeployedModel[]>('/deploy/models')
       .then(async (r) => {
         // Fetch api key for each model
         const modelsWithKeys = await Promise.all(
-          r.data.map(async (m: any) => {
+          r.data.map(async (m) => {
             try {
               const detail = await api.get(`/deploy/models/${m.id}`)
               return { ...m, api_key: detail.data.api_key, api_key_preview: detail.data.api_key_preview }
@@ -101,6 +102,14 @@ export default function APIs() {
                         {m.model_name} · {m.problem_type} ·{' '}
                         {m.accuracy ? `${(m.accuracy * 100).toFixed(2)}%` : 'N/A'}
                       </p>
+                      <div className="mt-1 flex flex-wrap items-center gap-2">
+                        <DriftBadge model={m} />
+                        {m.drift_detected && m.drift_report?.drifted_features?.length ? (
+                          <span style={{ color: 'var(--text-3)' }} className="text-xs break-all">
+                            {m.drift_report.drifted_features.join(', ')}
+                          </span>
+                        ) : null}
+                      </div>
                     </div>
                   </div>
                   <div style={{

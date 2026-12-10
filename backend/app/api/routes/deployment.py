@@ -501,7 +501,7 @@ def list_deployed_models(
             "is_active":    m.is_active,
             "call_count":   m.call_count,
             "created_at":   m.created_at,
-            "drift_detected":     m.drift_detected,
+            "drift_detected":     bool(m.drift_detected),
             "drift_last_checked": m.drift_last_checked,
             "drift_report":       m.drift_report,
         })
@@ -547,6 +547,9 @@ def get_deployed_model(
         "metrics":      model.metrics,
         "call_count":   model.call_count,
         "created_at":   model.created_at,
+        "drift_detected": bool(model.drift_detected),
+        "drift_last_checked": model.drift_last_checked,
+        "drift_report": model.drift_report,
         "api_key":      api_key.key if api_key and api_key.key.startswith("al_live_") else None,
         "api_key_preview": _api_key_preview(api_key.key if api_key else "") if api_key else None,
     }

@@ -19,6 +19,9 @@ class DeployedModelResponse(BaseModel):
     is_active:    bool
     call_count:   int
     created_at:   datetime
+    drift_detected: bool = False
+    drift_last_checked: Optional[datetime] = None
+    drift_report: Optional[Dict[str, Any]] = None
 
     class Config:
         from_attributes = True

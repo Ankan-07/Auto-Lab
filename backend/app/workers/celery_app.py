@@ -1,4 +1,5 @@
 from celery import Celery
+from celery.schedules import crontab
 from app.core.config import settings
 
 def get_redis_url():
@@ -29,7 +30,7 @@ celery_app.conf.update(
     beat_schedule={
         "check-drift-daily": {
             "task": "check_drift_for_all_models",
-            "schedule": 24 * 60 * 60,
+            "schedule": crontab(hour=0, minute=0),
         },
     },
 )

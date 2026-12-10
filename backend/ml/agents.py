@@ -30,6 +30,7 @@ import warnings
 warnings.filterwarnings('ignore')
 
 from ml.agent_state import AgentState
+from ml.drift import build_training_distribution
 
 RETRY_SCORE_THRESHOLD = 0.60
 MAX_RETRIES = 2
@@ -201,7 +202,7 @@ def _get_tuning_params(problem_type: str) -> dict:
         }
 
 
-def _load_dataset(file_path: str) -> pd.DataFrame:
+def load_dataset(file_path: str) -> pd.DataFrame:
     lower = file_path.lower()
     if lower.endswith(".csv"):
         return pd.read_csv(file_path)
@@ -222,7 +223,7 @@ def dataset_analyst_agent(state: AgentState) -> AgentState:
     try:
         from app.services.llm import analyze_dataset, is_llm_available
 
-        df = _load_dataset(state["file_path"])
+        df = load_dataset(state["file_path"])
         state["raw_df"] = df.copy()
         state["dataset_size"] = len(df)
         _log(state, f"📂 Loaded {len(df)} rows, {len(df.columns)} columns ✓")
@@ -276,7 +277,7 @@ def data_cleaner_agent(state: AgentState) -> AgentState:
             df = state["raw_df"].copy()
         else:
             _log(state, f"📂 Loading dataset...")
-            df = _load_dataset(state["file_path"])
+            df = load_dataset(state["file_path"])
             state["raw_df"]       = df.copy()
             state["dataset_size"] = len(df)
             _log(state, f"Loaded {len(df)} rows, {len(df.columns)} columns ✓")
@@ -876,6 +877,7 @@ def explainer_agent(state: AgentState) -> AgentState:
             _log(state, f"SHAP skipped: {str(e)}")
 
         state["feature_importance"] = feature_importance
+        cleaning_report = state.get("cleaning_report") or {}
         state["final_result"] = {
             "problem_type":       problem_type,
             "best_model":         best["model_name"],
@@ -884,7 +886,10 @@ def explainer_agent(state: AgentState) -> AgentState:
             "feature_importance": feature_importance,
             "shap_summary":       shap_summary,
             "dataset_size":       state["dataset_size"],
-            "cleaning_report":    state.get("cleaning_report", {}),
+            "cleaning_report":    cleaning_report,
+            "training_distribution": build_training_distribution(
+                state["raw_df"], cleaning_report["raw_feature_columns"]
+            ),
             "engineering_report": state.get("engineering_report", {}),
             "model_path":         model_path,
             "features":           features,

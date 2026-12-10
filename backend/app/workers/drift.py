@@ -1,164 +1,127 @@
-"""
-Daily input-data drift detection for every active deployed model.
+"""Compare each active model's recent public API traffic to its training inputs."""
 
-Compares recent prediction inputs (last 7 days from PredictionLog) against the
-training distribution stored in the deployed model's training result.
-
-We use the Population Stability Index (PSI) per numeric feature:
-    PSI = sum((expected_pct - actual_pct) * ln(expected_pct / actual_pct))
-
-A feature with PSI > 0.2 is considered "drifted". If at least one feature
-crosses the threshold, the DeployedModel is flagged drift_detected=True.
-"""
-import math
-from datetime import datetime, timedelta
-from typing import Iterable
+import logging
+from datetime import datetime, timedelta, timezone
 
 import numpy as np
 import pandas as pd
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.database import SessionLocal
 from app.models.deployed_model import DeployedModel, PredictionLog
-from app.models.job import Job
+from app.services.storage import ensure_dataset_on_disk
 from app.workers.celery_app import celery_app
+from ml.agents import load_dataset
+from ml.drift import bucket_counts, build_training_distribution, finite_values, population_stability_index
 
+logger = logging.getLogger(__name__)
 
 PSI_THRESHOLD = 0.2
-PSI_BINS = 10
 LOOKBACK_DAYS = 7
 MIN_RECENT_SAMPLES = 30
 
 
-def _psi(expected: np.ndarray, actual: np.ndarray, bins: int = PSI_BINS) -> float:
-    expected = expected[~np.isnan(expected)]
-    actual = actual[~np.isnan(actual)]
-    if len(expected) < 2 or len(actual) < 2:
-        return 0.0
-
-    edges = np.quantile(expected, np.linspace(0, 1, bins + 1))
-    edges = np.unique(edges)
-    if len(edges) < 3:
-        return 0.0
-    edges[0] = -np.inf
-    edges[-1] = np.inf
-
-    e_counts, _ = np.histogram(expected, bins=edges)
-    a_counts, _ = np.histogram(actual, bins=edges)
-
-    epsilon = 1e-6
-    e_pct = (e_counts / e_counts.sum()) + epsilon
-    a_pct = (a_counts / a_counts.sum()) + epsilon
-
-    return float(np.sum((e_pct - a_pct) * np.log(e_pct / a_pct)))
-
-
-def _baseline_for_feature(job: Job, feature: str) -> np.ndarray | None:
-    """
-    Returns the training-time distribution for one feature.
-
-    The Job.result dict doesn't store raw column samples, so we fall back to
-    the original dataset file referenced by the Job.dataset. If that's also
-    unavailable, drift can't be computed for this feature.
-    """
-    if not job or not job.dataset:
+def _training_distribution(model: DeployedModel) -> dict | None:
+    job = model.job
+    if job is None:
         return None
+
+    result = job.result or {}
+    if "training_distribution" in result:
+        return result["training_distribution"]
+
+    # Backfill older jobs once when their original upload is still readable.
     dataset = job.dataset
-    file_path = getattr(dataset, "file_path", None)
-    if not file_path:
+    if not dataset or not dataset.file_path:
         return None
     try:
-        import os
-        from app.services.storage import ensure_dataset_on_disk
-        local_path = ensure_dataset_on_disk(file_path, getattr(dataset, "file_content", None))
-        if not local_path or not os.path.exists(local_path):
-            return None
-        if local_path.lower().endswith(".csv"):
-            df = pd.read_csv(local_path, usecols=lambda c: c == feature)
-        elif local_path.lower().endswith((".xlsx", ".xls")):
-            df = pd.read_excel(local_path, usecols=[feature])
-        elif local_path.lower().endswith(".parquet"):
-            df = pd.read_parquet(local_path, columns=[feature])
-        else:
-            df = pd.read_csv(local_path, usecols=lambda c: c == feature)
-        if feature not in df.columns:
-            return None
-        values = pd.to_numeric(df[feature], errors="coerce").to_numpy()
-        return values
+        path = ensure_dataset_on_disk(dataset.file_path, dataset.file_content)
+        data = load_dataset(path)
+        features = (result.get("cleaning_report") or {}).get("raw_feature_columns")
+        if features is None:
+            target = dataset.target_column or model.target_column
+            features = [name for name in data.columns if name != target] if target else model.features
+        distribution = build_training_distribution(data, features)
     except Exception:
+        logger.exception("Cannot backfill drift baseline for job %s", job.id)
         return None
 
+    job.result = {**result, "training_distribution": distribution}
+    return distribution
 
-def _check_model_drift(db: Session, model: DeployedModel) -> dict:
-    cutoff = datetime.utcnow() - timedelta(days=LOOKBACK_DAYS)
-    logs: Iterable[PredictionLog] = db.query(PredictionLog).filter(
-        PredictionLog.deployed_model_id == model.id,
-        PredictionLog.created_at >= cutoff,
-    ).all()
 
-    rows = [log.inputs for log in logs if isinstance(log.inputs, dict)]
-    if len(rows) < MIN_RECENT_SAMPLES:
-        return {
-            "status": "insufficient_samples",
-            "samples": len(rows),
-            "required": MIN_RECENT_SAMPLES,
-        }
+def _recent_counts(db: Session, model_id: int, distribution: dict, checked_at: datetime):
+    query = select(PredictionLog.inputs).where(
+        PredictionLog.deployed_model_id == model_id,
+        PredictionLog.source == "api",
+        PredictionLog.created_at >= checked_at - timedelta(days=LOOKBACK_DAYS),
+        PredictionLog.created_at <= checked_at,
+    ).execution_options(yield_per=1000)
+    counts = {
+        name: np.zeros(len(baseline["counts"]), dtype=int)
+        for name, baseline in distribution.items()
+    }
+    samples = 0
+    result = db.scalars(query)
+    try:
+        for batch in result.partitions():
+            rows = [inputs for inputs in batch if isinstance(inputs, dict)]
+            samples += len(rows)
+            recent = pd.DataFrame.from_records(rows, columns=list(distribution))
+            for name, baseline in distribution.items():
+                counts[name] += bucket_counts(finite_values(recent[name]), baseline["edges"])
+    finally:
+        result.close()
+    return counts, samples
 
-    recent_df = pd.DataFrame(rows)
-    job = db.query(Job).filter(Job.id == model.job_id).first()
 
-    per_feature: dict = {}
-    drifted_features = []
-    for feature in recent_df.columns:
-        baseline = _baseline_for_feature(job, feature)
-        if baseline is None:
-            continue
-        actual = pd.to_numeric(recent_df[feature], errors="coerce").to_numpy()
-        psi = _psi(baseline, actual)
-        if math.isnan(psi) or math.isinf(psi):
-            continue
-        per_feature[feature] = round(psi, 4)
-        if psi > PSI_THRESHOLD:
-            drifted_features.append(feature)
-
-    drift_detected = bool(drifted_features)
-
-    model.drift_detected = drift_detected
-    model.drift_last_checked = datetime.utcnow()
-    model.drift_report = {
+def _check_model_drift(db: Session, model: DeployedModel, checked_at: datetime) -> dict:
+    distribution = _training_distribution(model)
+    report = {
+        "status": "baseline_unavailable",
         "threshold": PSI_THRESHOLD,
-        "psi": per_feature,
-        "drifted_features": drifted_features,
-        "samples_checked": len(rows),
-        "computed_at": datetime.utcnow().isoformat(),
+        "samples_checked": None,
+        "required": MIN_RECENT_SAMPLES,
+        "feature_samples": {},
+        "psi": {},
+        "drifted_features": [],
+        "computed_at": checked_at.isoformat(),
     }
-    db.commit()
+    if distribution:
+        counts, report["samples_checked"] = _recent_counts(db, model.id, distribution, checked_at)
+        for name, actual in counts.items():
+            report["feature_samples"][name] = int(actual.sum())
+            if actual.sum() < MIN_RECENT_SAMPLES:
+                continue
+            expected = np.asarray(distribution[name]["counts"])
+            psi = population_stability_index(expected, actual)
+            report["psi"][name] = round(psi, 4)
+            if psi > PSI_THRESHOLD:
+                report["drifted_features"].append(name)
+        report["status"] = "ok" if report["psi"] else "insufficient_samples"
 
-    return {
-        "status": "ok",
-        "drift_detected": drift_detected,
-        "drifted_features": drifted_features,
-        "samples": len(rows),
-    }
+    model.drift_detected = bool(report["drifted_features"])
+    model.drift_last_checked = checked_at
+    model.drift_report = report
+    db.commit()
+    return report
 
 
 @celery_app.task(name="check_drift_for_all_models")
 def check_drift_for_all_models():
-    db = SessionLocal()
+    checked_at = datetime.now(timezone.utc)
     results = []
-    try:
-        models = db.query(DeployedModel).filter(
-            DeployedModel.is_active == True
-        ).all()
-        for model in models:
+    with SessionLocal() as db:
+        model_ids = db.scalars(select(DeployedModel.id).where(DeployedModel.is_active.is_(True))).all()
+        for model_id in model_ids:
             try:
-                results.append({
-                    "model_id": model.id,
-                    **_check_model_drift(db, model),
-                })
-            except Exception as exc:
+                model = db.get(DeployedModel, model_id)
+                if model and model.is_active:
+                    report = _check_model_drift(db, model, checked_at)
+                    results.append({"model_id": model_id, "status": report["status"]})
+            except Exception:
                 db.rollback()
-                results.append({"model_id": model.id, "status": "error", "error": str(exc)})
-    finally:
-        db.close()
+                logger.exception("Drift check failed for model %s", model_id)
+                results.append({"model_id": model_id, "status": "error"})
     return results

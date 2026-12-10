@@ -30,6 +30,17 @@ services:
       - redis
     command: celery -A app.workers.celery_app worker --loglevel=info --concurrency=2
 
+  celery_beat:
+    build: ./backend
+    volumes:
+      - ./backend:/app
+      - celery_beat_data:/var/lib/celery
+    env_file:
+      - ./backend/.env
+    depends_on:
+      - redis
+    command: celery -A app.workers.celery_app beat --loglevel=info --schedule=/var/lib/celery/celerybeat-schedule
+
   db:
     image: postgres:15
     container_name: omniml_db
@@ -52,3 +63,4 @@ volumes:
   postgres_data:
   uploads_data:
   models_data:
+  celery_beat_data:

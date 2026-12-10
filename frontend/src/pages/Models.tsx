@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import DashboardLayout from '../components/DashboardLayout'
+import DriftBadge, { type ModelDrift } from '../components/DriftBadge'
 import api from '../services/api'
 
 interface Model {
@@ -12,7 +13,7 @@ interface Model {
   created_at:   string
 }
 
-interface DeployedInfo {
+interface DeployedInfo extends ModelDrift {
   id:     number
   job_id: number
 }
@@ -37,22 +38,17 @@ export default function Models() {
   useEffect(() => {
     Promise.all([
       api.get('/datasets/stats'),
-      api.get('/deploy/models'),
+      api.get<DeployedInfo[]>('/deploy/models'),
     ]).then(([statsRes, deployRes]) => {
       setModels(statsRes.data.recent_models || [])
-      // deployRes.data is now array of objects with job_id
       setDeployed((deployRes.data || [])
-        .filter((d: any) => d.job_id !== undefined && d.job_id !== null)
-        .map((d: any) => ({
-          id:     Number(d.id),
-          job_id: Number(d.job_id),
-        })))
+        .filter(d => d.job_id != null))
     }).catch(() => {})
     .finally(() => setLoading(false))
   }, [])
 
   function getDeployedInfo(jobId: number): DeployedInfo | null {
-    return deployed.find(d => d.job_id === Number(jobId)) || null
+    return deployed.find(d => Number(d.job_id) === Number(jobId)) || null
   }
 
   return (
@@ -143,6 +139,7 @@ export default function Models() {
                       <p style={{ color: 'var(--text-4)' }} className="text-xs">
                         {timeAgo(m.created_at)}
                       </p>
+                      {deployInfo && <div className="mt-1"><DriftBadge model={deployInfo} /></div>}
                     </div>
                   </div>
 
