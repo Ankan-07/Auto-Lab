@@ -3,6 +3,8 @@ uvicorn[standard]==0.30.1
 sqlalchemy==2.0.31
 boto3==1.42.0
 alembic==1.13.2
+email-validator==2.3.0
+httpx==0.28.1
 psycopg2-binary==2.9.9
 pydantic==2.8.2
 pydantic-settings==2.3.4
@@ -14,6 +16,9 @@ python-dotenv==1.0.1
 redis==5.0.7
 celery==5.4.0
 pandas==2.2.2
+openpyxl>=3.1.0
+pyarrow>=14.0.0
+xlrd>=2.0.1
 numpy==1.26.4
 scikit-learn==1.5.0
 xgboost==2.0.3
