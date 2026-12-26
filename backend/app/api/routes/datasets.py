@@ -1,3 +1,4 @@
+import logging
 import uuid
 import io
 import os
@@ -15,6 +16,23 @@ from app.schemas.dataset import DatasetResponse, JobResponse, UploadResponse
 from app.services.storage import delete_file, ensure_dataset_on_disk, save_file_bytes
 
 router = APIRouter(prefix="/datasets", tags=["Datasets"])
+logger = logging.getLogger(__name__)
+
+
+def dispatch_training(db: Session, job_id: int):
+    try:
+        from app.workers.tasks import train_model_task
+        train_model_task.delay(job_id)
+    except Exception as exc:
+        logger.exception("Failed to dispatch training job %s", job_id)
+        message = "Dataset saved. Training could not be queued. Retry from Datasets."
+        # A worker may already have accepted the task before the connection dropped.
+        changed = db.query(Job).filter(Job.id == job_id, Job.status == "queued").update(
+            {"status": "failed", "stage": "failed", "error": message, "logs": [message]}
+        )
+        db.commit()
+        if changed:
+            raise HTTPException(status_code=503, detail=message) from exc
 
 
 @router.post("/upload", response_model=UploadResponse, status_code=201)
@@ -134,8 +152,7 @@ async def upload_dataset(
     db.commit()
     db.refresh(job)
 
-    from app.workers.tasks import train_model_task
-    train_model_task.delay(job.id)
+    dispatch_training(db, job.id)
 
     return UploadResponse(job_id=job.id, dataset=dataset)
 
@@ -196,8 +213,7 @@ def retrain_dataset(
     db.commit()
     db.refresh(job)
 
-    from app.workers.tasks import train_model_task
-    train_model_task.delay(job.id)
+    dispatch_training(db, job.id)
 
     return {
         "job_id":  job.id,

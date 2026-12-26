@@ -1,6 +1,6 @@
 import axios from 'axios'
 
-const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:8000'
+export const API_BASE_URL = (import.meta.env.VITE_API_URL || 'http://localhost:8001').replace(/\/+$/, '')
 
 const api = axios.create({
   baseURL: API_BASE_URL,
@@ -22,7 +22,8 @@ api.interceptors.response.use(
   async (error) => {
     const original = error.config
 
-    if (error.response?.status === 401 && !original._retry) {
+    const publicAuth = ['/auth/login', '/auth/register', '/auth/refresh'].includes(original?.url)
+    if (error.response?.status === 401 && original && !publicAuth && !original._retry) {
       original._retry = true
 
       try {

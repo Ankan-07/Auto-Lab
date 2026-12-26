@@ -5,7 +5,7 @@ from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
-from fastapi import UploadFile
+from fastapi import HTTPException, UploadFile
 from sqlalchemy import create_engine
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -127,6 +127,29 @@ def test_dataset_upload_keeps_database_copy_on_storage_failure(dataset_session, 
         Path(dataset.file_path).unlink()
         restored = ensure_dataset_on_disk(dataset.file_path, dataset.file_content)
         assert Path(restored).read_bytes() == content
+
+
+def test_failed_dispatch_keeps_dataset_for_retraining(dataset_session, monkeypatch):
+    from app.workers.tasks import train_model_task
+    from app.api.routes.datasets import retrain_dataset
+
+    db, user = dataset_session
+    publish = Mock(side_effect=ConnectionError("broker offline"))
+    monkeypatch.setattr(train_model_task, "delay", publish)
+    with pytest.raises(HTTPException) as error:
+        file = UploadFile(BytesIO(b"age,target\n20,0\n30,1\n"), filename="data.csv")
+        asyncio.run(upload_dataset(file, "target", False, db, user))
+    assert error.value.status_code == 503
+    job = db.query(Job).one()
+    assert job.status == "failed"
+    assert job.error == error.value.detail
+    assert Path(job.dataset.file_path).is_file()
+
+    publish.side_effect = None
+    result = retrain_dataset(job.dataset_id, db, user)
+    assert db.get(Job, result["job_id"]).status == "queued"
+    assert db.query(Dataset).count() == 1
+    assert publish.call_count == 2
 
 
 @pytest.mark.parametrize("has_job", [True, False])

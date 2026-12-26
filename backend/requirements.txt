@@ -15,6 +15,7 @@ python-multipart==0.0.9
 python-dotenv==1.0.1
 redis==5.0.7
 celery==5.4.0
+kombu==5.6.2
 pandas==2.2.2
 openpyxl>=3.1.0
 pyarrow>=14.0.0
@@ -31,6 +32,7 @@ langchain==0.2.6
 langchain-core==0.2.38
 langchain-openai==0.1.17
 razorpay==1.4.2
+setuptools==80.9.0
 pytest
 pytest-cov
 supabase>=2.4.0

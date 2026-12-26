@@ -3,6 +3,7 @@ from pydantic_settings import BaseSettings
 class Settings(BaseSettings):
     APP_NAME: str = "AutoLab"
     DEBUG: bool = True
+    CORS_ORIGINS: str = "http://localhost:5173"
     
     DATABASE_URL: str
     
@@ -20,7 +21,8 @@ class Settings(BaseSettings):
     FREE_PLAN_MODEL_LIMIT: int = 3
 
     OPENAI_API_KEY:    str = ""
-    LLM_MODEL_NAME:    str = "gpt-4o-mini"
+    OPENAI_API_BASE:   str = ""
+    LLM_MODEL_NAME:    str = ""
 
     # Supabase Storage (Free Tier)
     SUPABASE_URL: str = ""

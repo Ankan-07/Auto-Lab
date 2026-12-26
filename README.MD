@@ -126,11 +126,25 @@ MODEL_S3_SECRET_ACCESS_KEY=
 
 For AWS S3, leave the endpoint blank and use the bucket's region. Blank credentials use the AWS SDK credential chain. For R2, MinIO, or Supabase Storage, set the provider's endpoint and region and supply its S3 credentials. Keep the bucket private and restrict writes to AutoLab because inference loads stored pickle files.
 
-For a separately hosted frontend, point `VITE_API_URL` at its API and add the frontend's origin to FastAPI's CORS configuration. The checked-in API configuration allows `http://localhost:5173` for local development.
+For a separately hosted frontend, set `VITE_API_URL` to the public API URL and set the API's `CORS_ORIGINS` to the frontend's origin. Multiple origins can be comma-separated. The default allows `http://localhost:5173` for local development.
 
 ```env
 VITE_API_URL=http://localhost:8000
 ```
+
+### Free-tier demo with a local training worker
+
+- Deploy the `backend` directory as a Docker web service on Render. Use the Dockerfile's default start command and `/health` as the health check path.
+- Deploy the `frontend` directory as a Vite project on Vercel. Build with `npm run build` and publish `dist`. Set `VITE_API_URL` to the Render HTTPS URL and set `CORS_ORIGINS` on Render to the Vercel HTTPS origin.
+- Configure the backend and local workers with the same Supabase PostgreSQL, Supabase Storage, Redis, and LLM settings. Enter credentials as hosting secrets rather than uploading `.env` to Git.
+- Keep Docker Desktop running on the training machine. From the repository root, start only the training worker and daily drift scheduler so they use the external database and Redis from `backend/.env`.
+
+```bash
+docker compose up -d --build --no-deps celery_worker celery_beat
+docker compose logs -f celery_worker
+```
+
+The dashboard and API remain hosted independently. Training waits in the Redis queue when the local worker is offline. Render's free API is subject to idle sleep and memory limits, so use small datasets and models for demos.
 
 ---
 

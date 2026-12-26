@@ -4,9 +4,15 @@ from app.core.config import settings
 from app.core.database import SessionLocal
 from app.models.job import Job
 from app.models.dataset import Dataset
-from ml.graph import run_agentic_pipeline
 from datetime import datetime
 from app.services.storage import ensure_dataset_on_disk, upload_legacy_model_artifact, upload_model_artifact
+
+
+def run_agentic_pipeline(**kwargs):
+    # The API imports this task to enqueue jobs. Load the training stack only in the worker.
+    from ml.graph import run_agentic_pipeline as run_pipeline
+
+    return run_pipeline(**kwargs)
 
 
 def update_job(db, job_id: int, **kwargs):
