@@ -7,12 +7,13 @@ from unittest.mock import Mock
 import pytest
 from fastapi import HTTPException, UploadFile
 from sqlalchemy import create_engine
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.api.routes.datasets import delete_dataset, upload_dataset
+from app.api.routes.datasets import (
+    delete_dataset, get_dashboard_stats, get_dataset, get_datasets, retrain_dataset, upload_dataset,
+)
 from app.core.database import Base
-from app.models.dataset import Dataset
+from app.models.dataset import ARCHIVED_DATASET_STATUS, Dataset
 from app.models.job import Job
 from app.models.user import User
 from app.services import storage
@@ -153,7 +154,7 @@ def test_failed_dispatch_keeps_dataset_for_retraining(dataset_session, monkeypat
 
 
 @pytest.mark.parametrize("has_job", [True, False])
-def test_dataset_file_is_deleted_only_after_database_commit(dataset_session, tmp_path, monkeypatch, has_job):
+def test_delete_dataset_preserves_training_history(dataset_session, tmp_path, monkeypatch, has_job):
     db, user = dataset_session
     file_path = tmp_path / "dataset.csv"
     file_path.write_bytes(b"age,target\n20,0\n")
@@ -168,15 +169,40 @@ def test_dataset_file_is_deleted_only_after_database_commit(dataset_session, tmp
     bucket = client.storage.from_.return_value
     monkeypatch.setattr(storage, "is_supabase_configured", lambda: True)
     monkeypatch.setattr(storage, "get_supabase", lambda: client)
+    delete_dataset(dataset_id, db, user)
     if has_job:
-        with pytest.raises(IntegrityError):
-            delete_dataset(dataset_id, db, user)
-        db.rollback()
-        assert db.get(Dataset, dataset_id) is not None
+        assert db.get(Dataset, dataset_id).status == ARCHIVED_DATASET_STATUS
+        assert db.query(Job).filter_by(dataset_id=dataset_id).count() == 1
+        assert get_datasets(db, user) == []
+        assert get_dashboard_stats(db, user)["total_datasets"] == 0
+        for operation in (get_dataset, retrain_dataset):
+            with pytest.raises(HTTPException) as error:
+                operation(dataset_id, db, user)
+            assert error.value.status_code == 404
+        delete_dataset(dataset_id, db, user)
         assert file_path.is_file()
         bucket.remove.assert_not_called()
     else:
-        delete_dataset(dataset_id, db, user)
         assert db.get(Dataset, dataset_id) is None
         assert not file_path.exists()
         bucket.remove.assert_called_once_with([file_path.name])
+
+
+def test_upload_after_archiving_creates_new_dataset(dataset_session, monkeypatch):
+    from app.workers.tasks import train_model_task
+
+    db, user = dataset_session
+    monkeypatch.setattr(train_model_task, "delay", Mock())
+    content = b"age,target\n20,0\n30,1\n"
+
+    first = asyncio.run(upload_dataset(UploadFile(BytesIO(content), filename="dataset.csv"), "target", False, db, user))
+    job = db.get(Job, first.job_id)
+    job.status = "completed"
+    db.commit()
+    delete_dataset(first.dataset.id, db, user)
+
+    second = asyncio.run(upload_dataset(UploadFile(BytesIO(content), filename="dataset.csv"), "target", False, db, user))
+    assert second.dataset.id != first.dataset.id
+    assert not second.cached
+    assert [dataset.id for dataset in get_datasets(db, user)] == [second.dataset.id]
+    assert db.get(Job, first.job_id).status == "completed"

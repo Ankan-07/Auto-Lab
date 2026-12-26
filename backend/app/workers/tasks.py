@@ -3,7 +3,7 @@ from app.workers.celery_app import celery_app
 from app.core.config import settings
 from app.core.database import SessionLocal
 from app.models.job import Job
-from app.models.dataset import Dataset
+from app.models.dataset import ARCHIVED_DATASET_STATUS, Dataset
 from datetime import datetime
 from app.services.storage import ensure_dataset_on_disk, upload_legacy_model_artifact, upload_model_artifact
 
@@ -100,7 +100,10 @@ def _run_training(job_id: int):
             completed_at=datetime.utcnow()
         )
 
-        dataset.status = "ready"
+        db.query(Dataset).filter(
+            Dataset.id == dataset.id,
+            Dataset.status.is_distinct_from(ARCHIVED_DATASET_STATUS),
+        ).update({"status": "ready"}, synchronize_session=False)
         db.commit()
         log_and_save("🎉 Training complete!")
 

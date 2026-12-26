@@ -11,9 +11,9 @@ from sklearn.preprocessing import StandardScaler
 from sqlalchemy import create_engine, inspect, select
 from sqlalchemy.orm import Session
 
-from app.api.routes import deployment
+from app.api.routes import datasets, deployment
 from app.core import database
-from app.models.dataset import Dataset
+from app.models.dataset import ARCHIVED_DATASET_STATUS, Dataset
 from app.models.deployed_model import APIKey, DeployedModel, PredictionLog
 from app.models.job import Job
 from app.models.user import User
@@ -97,6 +97,9 @@ def test_s3_artifact_survives_local_eviction_and_both_routes_log_predictions(
     deployed = db.get(DeployedModel, response["deployed_model_id"])
     assert deployed.model_path == key
     assert deployed.model_blob is None
+    datasets.delete_dataset(job.dataset_id, db, user)
+    assert job.dataset.status == ARCHIVED_DATASET_STATUS
+    assert datasets.get_datasets(db, user) == []
     cache_path = Path(storage.MODELS_DIR) / key
     cache_path.unlink()
 
@@ -116,6 +119,21 @@ def test_s3_artifact_survives_local_eviction_and_both_routes_log_predictions(
         assert log.probability == 1.0 and log.latency_ms >= 0
         assert log.created_at is not None
     assert deployed.call_count == 2 and api_key.call_count == 1
+
+
+def test_archived_dataset_stays_archived_when_training_completes(training_job, monkeypatch):
+    db, user, job_id, _ = training_job
+    job = db.get(Job, job_id)
+    datasets.delete_dataset(job.dataset_id, db, user)
+    monkeypatch.setattr(storage.settings, "MODEL_S3_BUCKET", "")
+    monkeypatch.setattr(tasks, "upload_legacy_model_artifact", Mock(return_value=None))
+
+    tasks._run_training(job_id)
+    db.expire_all()
+    job = db.get(Job, job_id)
+    assert job.status == "completed"
+    assert job.dataset.status == ARCHIVED_DATASET_STATUS
+    assert datasets.get_datasets(db, user) == []
 
 
 def test_training_upload_failure_does_not_complete_job(training_job, monkeypatch):
