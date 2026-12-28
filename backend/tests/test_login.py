@@ -42,3 +42,35 @@ def test_login_recovers_after_database_outage(monkeypatch):
                 assert create.call_count == 4
     finally:
         engine.dispose()
+
+
+def test_change_password_requires_current_password_and_accepts_new_login(monkeypatch):
+    engine = create_engine(
+        "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
+    )
+    monkeypatch.setattr(main, "engine", engine)
+    monkeypatch.setattr(database, "SessionLocal", sessionmaker(bind=engine))
+    monkeypatch.setattr(main, "_schema_ready", False)
+    account = {"email": "settings@example.com", "password": "original-password"}
+    change = {"current_password": account["password"], "new_password": "updated-password"}
+    try:
+        with TestClient(main.app) as client:
+            assert client.post("/auth/register", json=account).status_code == 201
+            tokens = client.post("/auth/login", json=account).json()
+            headers = {"Authorization": f"Bearer {tokens['access_token']}"}
+            refresh_headers = {"Authorization": f"Bearer {tokens['refresh_token']}"}
+            assert client.post("/auth/change-password", json=change).status_code in (401, 403)
+            assert client.post("/auth/change-password", json=change, headers=refresh_headers).status_code == 401
+            for invalid in (
+                {**change, "current_password": "wrong"},
+                {**change, "new_password": "short"},
+                {**change, "new_password": "é" * 37},
+                {**change, "new_password": "invalid\x00password"},
+            ):
+                assert client.post("/auth/change-password", json=invalid, headers=headers).status_code == 400
+            assert client.post("/auth/login", json=account).status_code == 200
+            assert client.post("/auth/change-password", json=change, headers=headers).status_code == 200
+            assert client.post("/auth/login", json=account).status_code == 401
+            assert client.post("/auth/login", json={**account, "password": change["new_password"]}).status_code == 200
+    finally:
+        engine.dispose()
