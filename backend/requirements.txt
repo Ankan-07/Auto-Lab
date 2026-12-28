@@ -27,6 +27,7 @@ lightgbm==4.3.0
 shap==0.45.0
 imbalanced-learn==0.12.3
 pandera[io]==0.20.3
+petl==1.8.1
 langgraph==0.1.19
 langchain==0.2.6
 langchain-core==0.2.38
