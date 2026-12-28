@@ -778,6 +778,27 @@ def tuner_agent(state: AgentState) -> AgentState:
     return state
 
 
+def _summarize_shap(shap_values, features, problem_type):
+    if problem_type == "classification" and isinstance(shap_values, list):
+        values = np.asarray(shap_values[min(1, len(shap_values) - 1)])
+    else:
+        values = np.asarray(shap_values)
+        if values.ndim == 3:
+            # SHAP >= 0.45 returns (samples, features, outputs) for tree models.
+            output = min(1, values.shape[-1] - 1) if problem_type == "classification" else 0
+            values = values[:, :, output]
+
+    mean_shap = np.abs(values).mean(axis=0)
+    return sorted([
+        {
+            "feature": feature,
+            "mean_shap": round(float(mean_shap[i]), 4),
+            "sample_values": [round(float(value), 4) for value in values[:10, i]],
+        }
+        for i, feature in enumerate(features)
+    ], key=lambda item: item["mean_shap"], reverse=True)
+
+
 def explainer_agent(state: AgentState) -> AgentState:
     if state.get("error"):
         return state
@@ -865,20 +886,7 @@ def explainer_agent(state: AgentState) -> AgentState:
             X_shap       = X_test[:200]
             shap_values  = explainer.shap_values(X_shap)
 
-            if problem_type == "classification" and isinstance(shap_values, list):
-                sv = shap_values[1]
-            else:
-                sv = shap_values
-
-            mean_shap = np.abs(sv).mean(axis=0)
-            shap_summary = sorted([
-                {
-                    "feature":       features[i],
-                    "mean_shap":     round(float(mean_shap[i]), 4),
-                    "sample_values": [round(float(sv[j][i]), 4) for j in range(min(10, len(sv)))]
-                }
-                for i in range(len(features))
-            ], key=lambda x: abs(x["mean_shap"]), reverse=True)
+            shap_summary = _summarize_shap(shap_values, features, problem_type)
 
             _log(state, f"SHAP calculated ✓ ({len(X_shap)} samples)")
 

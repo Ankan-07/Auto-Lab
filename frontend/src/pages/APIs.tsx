@@ -31,7 +31,12 @@ export default function APIs() {
           r.data.map(async (m) => {
             try {
               const detail = await api.get(`/deploy/models/${m.id}`)
-              return { ...m, api_key: detail.data.api_key, api_key_preview: detail.data.api_key_preview }
+              return {
+                ...m,
+                features: detail.data.input_features ?? m.features,
+                api_key: detail.data.api_key,
+                api_key_preview: detail.data.api_key_preview,
+              }
             } catch {
               return { ...m, api_key: null }
             }

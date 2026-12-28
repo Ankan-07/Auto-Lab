@@ -3,6 +3,7 @@ from pathlib import Path
 from unittest.mock import Mock
 
 import pandas as pd
+import numpy as np
 import pytest
 from alembic import command
 from alembic.config import Config
@@ -20,6 +21,7 @@ from app.models.user import User
 from app.schemas.deployment import DeployRequest, PredictRequest
 from app.services import storage
 from app.workers import tasks
+from ml.agents import _summarize_shap
 
 
 @pytest.fixture
@@ -146,6 +148,19 @@ def test_training_upload_failure_does_not_complete_job(training_job, monkeypatch
     job = db.get(Job, job_id)
     assert job.status == "failed"
     assert job.result is None and job.model_blob is None
+
+
+def test_training_shap_summary_accepts_current_and_legacy_classifier_outputs():
+    positive_class = np.array([[0.4, -0.1], [-0.2, 0.1]])
+    legacy_values = [-positive_class, positive_class]
+    current_values = np.stack(legacy_values, axis=-1)
+    expected = [
+        {"feature": "age", "mean_shap": 0.3, "sample_values": [0.4, -0.2]},
+        {"feature": "tenure", "mean_shap": 0.1, "sample_values": [-0.1, 0.1]},
+    ]
+    assert _summarize_shap(legacy_values, ["age", "tenure"], "classification") == expected
+    assert _summarize_shap(current_values, ["age", "tenure"], "classification") == expected
+    assert _summarize_shap(positive_class, ["age", "tenure"], "regression") == expected
 
 
 @pytest.mark.parametrize("already_created", [False, True])
