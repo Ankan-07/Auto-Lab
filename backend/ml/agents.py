@@ -52,11 +52,13 @@ def _get_models(problem_type: str, dataset_size: int) -> dict:
             "XGBoost":             xgb.XGBClassifier(
                 n_estimators=200, learning_rate=0.1, max_depth=6,
                 subsample=0.8, colsample_bytree=0.8,
-                random_state=42, eval_metric='logloss', verbosity=0
+                random_state=42, eval_metric='logloss', verbosity=0,
+                n_jobs=1 if dataset_size <= 1000 else 2
             ),
             "LightGBM":            lgb.LGBMClassifier(
                 n_estimators=200, learning_rate=0.1, num_leaves=31,
-                random_state=42, verbose=-1
+                random_state=42, verbose=-1,
+                n_jobs=1 if dataset_size <= 1000 else 2
             ),
             "Gradient Boosting":   GradientBoostingClassifier(
                 n_estimators=200, learning_rate=0.1,
@@ -90,11 +92,13 @@ def _get_models(problem_type: str, dataset_size: int) -> dict:
             "XGBoost":           xgb.XGBRegressor(
                 n_estimators=200, learning_rate=0.1, max_depth=6,
                 subsample=0.8, colsample_bytree=0.8,
-                random_state=42, verbosity=0
+                random_state=42, verbosity=0,
+                n_jobs=1 if dataset_size <= 1000 else 2
             ),
             "LightGBM":          lgb.LGBMRegressor(
                 n_estimators=200, learning_rate=0.1, num_leaves=31,
-                random_state=42, verbose=-1
+                random_state=42, verbose=-1,
+                n_jobs=1 if dataset_size <= 1000 else 2
             ),
             "Gradient Boosting": GradientBoostingRegressor(
                 n_estimators=200, learning_rate=0.1,
@@ -728,14 +732,19 @@ def tuner_agent(state: AgentState) -> AgentState:
             _log(state, f"⟳ Tuning {model_name}...")
 
             try:
+                estimator = models[model_name]
+                # Celery already runs jobs concurrently. Bound per-fit threads to avoid
+                # nested parallelism and excessive OpenMP overhead on small tabular data.
+                if "n_jobs" in estimator.get_params(deep=False):
+                    estimator.set_params(n_jobs=1 if dataset_size <= 1000 else 2)
                 search = RandomizedSearchCV(
-                    models[model_name],
+                    estimator,
                     param_distributions=tuning_params[model_name],
                     n_iter=n_iter,
                     scoring=scoring,
                     cv=cv,
                     random_state=42,
-                    n_jobs=-1,
+                    n_jobs=1,
                     refit=True
                 )
                 search.fit(X_scaled, y)
