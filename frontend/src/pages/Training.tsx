@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import DashboardLayout from '../components/DashboardLayout'
 import api from '../services/api'
+import axios from 'axios'
 
 interface Job {
   id: number
@@ -36,26 +37,36 @@ export default function Training() {
   useEffect(() => {
     if (!jobId) return
 
-    // Poll every 2 seconds
+    setJob(null)
+    setError('')
+    const controller = new AbortController()
+    let timer: ReturnType<typeof setTimeout> | undefined
     const poll = async () => {
       try {
-        const res = await api.get(`/datasets/jobs/${jobId}`)
+        const res = await api.get(`/datasets/jobs/${jobId}`, { signal: controller.signal, timeout: 20000 })
+        if (controller.signal.aborted) return
         setJob(res.data)
-
-        if (res.data.status === 'completed' || res.data.status === 'failed') {
-          clearInterval(interval)
+        setError('')
+        if (res.data.status === 'completed' || res.data.status === 'failed') return
+      } catch (error: unknown) {
+        if (controller.signal.aborted) return
+        if (axios.isAxiosError(error) && error.response?.status === 404) {
+          setError('Training job not found.')
+          return
         }
-      } catch (e) {
-        setError('Failed to fetch job status')
+        setError('Temporarily unable to fetch job status. Reconnecting…')
       }
+      if (!controller.signal.aborted) timer = setTimeout(poll, 2000)
     }
 
-    poll()
-    const interval = setInterval(poll, 2000)
-    return () => clearInterval(interval)
+    void poll()
+    return () => {
+      controller.abort()
+      clearTimeout(timer)
+    }
   }, [jobId])
 
-  if (error) return (
+  if (error && !job) return (
     <DashboardLayout>
       <div className="px-8 py-8">
         <p style={{ color: '#EF4444' }}>{error}</p>
@@ -101,6 +112,8 @@ export default function Training() {
             </button>
           )}
         </div>
+
+        {error && <p role="status" className="mb-4 text-sm" style={{ color: '#F59E0B' }}>{error}</p>}
 
         {/* Progress bar */}
         <div style={{ backgroundColor: 'var(--surface)', border: '1px solid var(--border)' }}
