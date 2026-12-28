@@ -9,7 +9,7 @@ logger = logging.getLogger(__name__)
 
 
 def is_llm_available() -> bool:
-    return bool(settings.OPENAI_API_KEY)
+    return bool(settings.OPENAI_API_KEY and settings.LLM_MODEL_NAME)
 
 
 def _build_chat():
@@ -17,6 +17,7 @@ def _build_chat():
     return ChatOpenAI(
         model=settings.LLM_MODEL_NAME,
         api_key=settings.OPENAI_API_KEY,
+        base_url=settings.OPENAI_API_BASE or None,
         max_tokens=400,
         timeout=15,
     )

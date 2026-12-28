@@ -3,6 +3,7 @@ from pathlib import Path
 from unittest.mock import Mock
 
 import pandas as pd
+import numpy as np
 import pytest
 from alembic import command
 from alembic.config import Config
@@ -11,15 +12,16 @@ from sklearn.preprocessing import StandardScaler
 from sqlalchemy import create_engine, inspect, select
 from sqlalchemy.orm import Session
 
-from app.api.routes import deployment
+from app.api.routes import datasets, deployment
 from app.core import database
-from app.models.dataset import Dataset
+from app.models.dataset import ARCHIVED_DATASET_STATUS, Dataset
 from app.models.deployed_model import APIKey, DeployedModel, PredictionLog
 from app.models.job import Job
 from app.models.user import User
 from app.schemas.deployment import DeployRequest, PredictRequest
 from app.services import storage
 from app.workers import tasks
+from ml.agents import _summarize_shap
 
 
 @pytest.fixture
@@ -97,6 +99,9 @@ def test_s3_artifact_survives_local_eviction_and_both_routes_log_predictions(
     deployed = db.get(DeployedModel, response["deployed_model_id"])
     assert deployed.model_path == key
     assert deployed.model_blob is None
+    datasets.delete_dataset(job.dataset_id, db, user)
+    assert job.dataset.status == ARCHIVED_DATASET_STATUS
+    assert datasets.get_datasets(db, user) == []
     cache_path = Path(storage.MODELS_DIR) / key
     cache_path.unlink()
 
@@ -118,6 +123,21 @@ def test_s3_artifact_survives_local_eviction_and_both_routes_log_predictions(
     assert deployed.call_count == 2 and api_key.call_count == 1
 
 
+def test_archived_dataset_stays_archived_when_training_completes(training_job, monkeypatch):
+    db, user, job_id, _ = training_job
+    job = db.get(Job, job_id)
+    datasets.delete_dataset(job.dataset_id, db, user)
+    monkeypatch.setattr(storage.settings, "MODEL_S3_BUCKET", "")
+    monkeypatch.setattr(tasks, "upload_legacy_model_artifact", Mock(return_value=None))
+
+    tasks._run_training(job_id)
+    db.expire_all()
+    job = db.get(Job, job_id)
+    assert job.status == "completed"
+    assert job.dataset.status == ARCHIVED_DATASET_STATUS
+    assert datasets.get_datasets(db, user) == []
+
+
 def test_training_upload_failure_does_not_complete_job(training_job, monkeypatch):
     db, _, job_id, _ = training_job
     monkeypatch.setattr(storage.settings, "MODEL_S3_BUCKET", "test-models")
@@ -128,6 +148,19 @@ def test_training_upload_failure_does_not_complete_job(training_job, monkeypatch
     job = db.get(Job, job_id)
     assert job.status == "failed"
     assert job.result is None and job.model_blob is None
+
+
+def test_training_shap_summary_accepts_current_and_legacy_classifier_outputs():
+    positive_class = np.array([[0.4, -0.1], [-0.2, 0.1]])
+    legacy_values = [-positive_class, positive_class]
+    current_values = np.stack(legacy_values, axis=-1)
+    expected = [
+        {"feature": "age", "mean_shap": 0.3, "sample_values": [0.4, -0.2]},
+        {"feature": "tenure", "mean_shap": 0.1, "sample_values": [-0.1, 0.1]},
+    ]
+    assert _summarize_shap(legacy_values, ["age", "tenure"], "classification") == expected
+    assert _summarize_shap(current_values, ["age", "tenure"], "classification") == expected
+    assert _summarize_shap(positive_class, ["age", "tenure"], "regression") == expected
 
 
 @pytest.mark.parametrize("already_created", [False, True])

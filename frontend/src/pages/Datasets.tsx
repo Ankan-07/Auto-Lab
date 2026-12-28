@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import DashboardLayout from '../components/DashboardLayout'
 import api from '../services/api'
+import axios from 'axios'
 
 interface Dataset {
   id:           number
@@ -60,15 +61,16 @@ export default function Datasets() {
   })
 
   async function handleDelete(id: number) {
-    if (!confirm('Delete this dataset? This cannot be undone.')) return
+    if (!confirm('Remove this dataset from active use? Existing training runs and deployed models will be preserved. Unused datasets will be permanently deleted.')) return
 
     setDeleting(id)
 
     try {
       await api.delete(`/datasets/${id}`)
       setDatasets(prev => prev.filter(d => d.id !== id))
-    } catch {
-      alert('Failed to delete dataset')
+    } catch (error: unknown) {
+      const detail = axios.isAxiosError(error) ? error.response?.data?.detail : undefined
+      alert(typeof detail === 'string' ? detail : 'Failed to remove dataset. Refresh Datasets before retrying.')
     } finally {
       setDeleting(null)
     }

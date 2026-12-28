@@ -2,7 +2,7 @@ import {  useState } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import { isAxiosError } from 'axios'
 import DashboardLayout from '../components/DashboardLayout'
-import api from '../services/api'
+import api, { API_BASE_URL } from '../services/api'
 
 interface DeployedModel {
   id:           number
@@ -100,7 +100,7 @@ export default function Deploy() {
     setTimeout(() => setter(false), 2000)
   }
 
-  const endpoint    = `http://localhost:8000/deploy/v1/predict`
+  const endpoint    = `${API_BASE_URL}/deploy/v1/predict`
   const testerFeatures = deployed ? (deployed.input_features || deployed.features) : []
   const curlExample = deployed ? `curl -X POST "${endpoint}?api_key=${deployed.api_key || '<your-saved-key>'}" \\
   -H "Content-Type: application/json" \\

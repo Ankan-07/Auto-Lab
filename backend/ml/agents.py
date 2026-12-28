@@ -52,11 +52,13 @@ def _get_models(problem_type: str, dataset_size: int) -> dict:
             "XGBoost":             xgb.XGBClassifier(
                 n_estimators=200, learning_rate=0.1, max_depth=6,
                 subsample=0.8, colsample_bytree=0.8,
-                random_state=42, eval_metric='logloss', verbosity=0
+                random_state=42, eval_metric='logloss', verbosity=0,
+                n_jobs=1 if dataset_size <= 1000 else 2
             ),
             "LightGBM":            lgb.LGBMClassifier(
                 n_estimators=200, learning_rate=0.1, num_leaves=31,
-                random_state=42, verbose=-1
+                random_state=42, verbose=-1,
+                n_jobs=1 if dataset_size <= 1000 else 2
             ),
             "Gradient Boosting":   GradientBoostingClassifier(
                 n_estimators=200, learning_rate=0.1,
@@ -90,11 +92,13 @@ def _get_models(problem_type: str, dataset_size: int) -> dict:
             "XGBoost":           xgb.XGBRegressor(
                 n_estimators=200, learning_rate=0.1, max_depth=6,
                 subsample=0.8, colsample_bytree=0.8,
-                random_state=42, verbosity=0
+                random_state=42, verbosity=0,
+                n_jobs=1 if dataset_size <= 1000 else 2
             ),
             "LightGBM":          lgb.LGBMRegressor(
                 n_estimators=200, learning_rate=0.1, num_leaves=31,
-                random_state=42, verbose=-1
+                random_state=42, verbose=-1,
+                n_jobs=1 if dataset_size <= 1000 else 2
             ),
             "Gradient Boosting": GradientBoostingRegressor(
                 n_estimators=200, learning_rate=0.1,
@@ -728,14 +732,19 @@ def tuner_agent(state: AgentState) -> AgentState:
             _log(state, f"⟳ Tuning {model_name}...")
 
             try:
+                estimator = models[model_name]
+                # Celery already runs jobs concurrently. Bound per-fit threads to avoid
+                # nested parallelism and excessive OpenMP overhead on small tabular data.
+                if "n_jobs" in estimator.get_params(deep=False):
+                    estimator.set_params(n_jobs=1 if dataset_size <= 1000 else 2)
                 search = RandomizedSearchCV(
-                    models[model_name],
+                    estimator,
                     param_distributions=tuning_params[model_name],
                     n_iter=n_iter,
                     scoring=scoring,
                     cv=cv,
                     random_state=42,
-                    n_jobs=-1,
+                    n_jobs=1,
                     refit=True
                 )
                 search.fit(X_scaled, y)
@@ -767,6 +776,27 @@ def tuner_agent(state: AgentState) -> AgentState:
         _log(state, f"✗ TunerAgent error: {str(e)}")
 
     return state
+
+
+def _summarize_shap(shap_values, features, problem_type):
+    if problem_type == "classification" and isinstance(shap_values, list):
+        values = np.asarray(shap_values[min(1, len(shap_values) - 1)])
+    else:
+        values = np.asarray(shap_values)
+        if values.ndim == 3:
+            # SHAP >= 0.45 returns (samples, features, outputs) for tree models.
+            output = min(1, values.shape[-1] - 1) if problem_type == "classification" else 0
+            values = values[:, :, output]
+
+    mean_shap = np.abs(values).mean(axis=0)
+    return sorted([
+        {
+            "feature": feature,
+            "mean_shap": round(float(mean_shap[i]), 4),
+            "sample_values": [round(float(value), 4) for value in values[:10, i]],
+        }
+        for i, feature in enumerate(features)
+    ], key=lambda item: item["mean_shap"], reverse=True)
 
 
 def explainer_agent(state: AgentState) -> AgentState:
@@ -856,20 +886,7 @@ def explainer_agent(state: AgentState) -> AgentState:
             X_shap       = X_test[:200]
             shap_values  = explainer.shap_values(X_shap)
 
-            if problem_type == "classification" and isinstance(shap_values, list):
-                sv = shap_values[1]
-            else:
-                sv = shap_values
-
-            mean_shap = np.abs(sv).mean(axis=0)
-            shap_summary = sorted([
-                {
-                    "feature":       features[i],
-                    "mean_shap":     round(float(mean_shap[i]), 4),
-                    "sample_values": [round(float(sv[j][i]), 4) for j in range(min(10, len(sv)))]
-                }
-                for i in range(len(features))
-            ], key=lambda x: abs(x["mean_shap"]), reverse=True)
+            shap_summary = _summarize_shap(shap_values, features, problem_type)
 
             _log(state, f"SHAP calculated ✓ ({len(X_shap)} samples)")
 

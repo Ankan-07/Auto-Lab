@@ -1,16 +1,24 @@
-from fastapi import FastAPI, HTTPException, status
+import logging
+from contextlib import asynccontextmanager
+from threading import Lock
+
+from fastapi import Depends, FastAPI, HTTPException, status
+from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from redis import Redis
 from redis.exceptions import RedisError
 from sqlalchemy import inspect, text
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import OperationalError, SQLAlchemyError
 
 from app.api.routes import auth, datasets, deployment, payments, marketplace
 from app.core.config import settings
 from app.core.database import engine, Base
 from app.models import user, dataset, job, deployed_model, payment
 
-Base.metadata.create_all(bind=engine)
+logger = logging.getLogger("uvicorn.error")
+_schema_lock = Lock()
+_schema_ready = False
 
 
 def ensure_runtime_columns():
@@ -38,29 +46,50 @@ def ensure_runtime_columns():
                     conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {col_type}"))
 
 
-ensure_runtime_columns()
+def initialize_schema():
+    global _schema_ready
+    with _schema_lock:
+        if not _schema_ready:
+            Base.metadata.create_all(bind=engine)
+            ensure_runtime_columns()
+            _schema_ready = True
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    try:
+        await run_in_threadpool(initialize_schema)
+    except OperationalError:
+        logger.warning("Database unavailable at startup. Will retry on the next request.", exc_info=True)
+    yield
+
 
 app = FastAPI(
     title="AutoLab API",
     description="AutoML Platform API",
+    lifespan=lifespan,
     version="1.0.0"
 )
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://localhost:5173",
-    ],
+    allow_origins=[origin.strip() for origin in settings.CORS_ORIGINS.split(",") if origin.strip()],
     allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
-app.include_router(auth.router)
-app.include_router(datasets.router)
-app.include_router(deployment.router)
-app.include_router(payments.router)
-app.include_router(marketplace.router)
+@app.exception_handler(OperationalError)
+async def database_unavailable(request, exc):
+    logger.error("Database operation failed on %s", request.url.path, exc_info=exc)
+    return JSONResponse(
+        status_code=503,
+        content={"detail": "Database temporarily unavailable. Please try again shortly."},
+    )
+
+
+for router in (auth.router, datasets.router, deployment.router, payments.router, marketplace.router):
+    app.include_router(router, dependencies=[Depends(initialize_schema)])
 
 @app.get("/")
 def health_check():
@@ -72,7 +101,7 @@ def liveness_check():
     return {"status": "ok"}
 
 
-@app.get("/ready")
+@app.get("/ready", dependencies=[Depends(initialize_schema)])
 def readiness_check():
     redis_url = settings.REDIS_URL
     redis_options = {"ssl_cert_reqs": None} if redis_url.startswith("rediss://") else {}

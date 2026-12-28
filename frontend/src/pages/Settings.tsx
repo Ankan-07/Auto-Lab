@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import DashboardLayout from '../components/DashboardLayout'
 import { useAuth } from '../context/AuthContext'
 import api from '../services/api'
+import axios from 'axios'
 
 export default function Settings() {
   const { logout } = useAuth()
@@ -15,9 +16,11 @@ export default function Settings() {
   const [loading, setLoading]     = useState(false)
 
   async function handleChangePassword() {
+    setSuccess(''); setError('')
     if (newPw !== confirmPw) { setError('Passwords do not match'); return }
     if (newPw.length < 6)   { setError('Min 6 characters'); return }
-    setLoading(true); setError(''); setSuccess('')
+    if (new TextEncoder().encode(newPw).length > 72) { setError('Max 72 UTF-8 bytes'); return }
+    setLoading(true)
     try {
       await api.post('/auth/change-password', {
         current_password: currentPw,
@@ -25,8 +28,9 @@ export default function Settings() {
       })
       setSuccess('Password updated!')
       setCurrentPw(''); setNewPw(''); setConfirmPw('')
-    } catch (err: any) {
-      setError(err.response?.data?.detail || 'Failed')
+    } catch (err: unknown) {
+      const detail = axios.isAxiosError(err) ? err.response?.data?.detail : undefined
+      setError(typeof detail === 'string' ? detail : 'Unable to update password. Please try again.')
     } finally { setLoading(false) }
   }
 

@@ -36,7 +36,14 @@ export default function Login() {
       login(response.data.access_token, response.data.refresh_token)
       navigate('/dashboard')
     } catch (err: any) {
-      setError(err.response?.data?.detail || 'Login failed')
+      const detail = err.response?.data?.detail
+      if (!err.response) {
+        setError('Cannot reach the server. Please try again shortly.')
+      } else if (typeof detail === 'string') {
+        setError(detail)
+      } else {
+        setError('Check your email address and password.')
+      }
     } finally {
       setLoading(false)
     }

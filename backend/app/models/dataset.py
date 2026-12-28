@@ -3,6 +3,8 @@ from sqlalchemy.sql import func
 from sqlalchemy.orm import relationship
 from app.core.database import Base
 
+ARCHIVED_DATASET_STATUS = "archived"
+
 class Dataset(Base):
     __tablename__ = "datasets"
 

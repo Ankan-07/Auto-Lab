@@ -1,8 +1,20 @@
-import { useState, useRef, useCallback } from 'react'
+import { useState, useRef, useCallback, useEffect } from 'react'
 import { useNavigate } from 'react-router-dom'
 import Papa from 'papaparse'
 import DashboardLayout from '../components/DashboardLayout'
 import api from '../services/api'
+import axios from 'axios'
+
+function requestError(error: unknown) {
+  if (!axios.isAxiosError(error) || !error.response) {
+    return 'The server did not confirm the request. Check Datasets before retrying.'
+  }
+  const detail = error.response.data?.detail
+  if (typeof detail === 'string') return detail
+  if (typeof detail?.message === 'string') return detail.message
+  if (typeof detail?.[0]?.msg === 'string') return detail[0].msg
+  return `The server returned HTTP ${error.response.status}. Check Datasets before retrying.`
+}
 
 interface ParsedData {
   headers:   string[]
@@ -19,6 +31,8 @@ interface CacheResult {
 export default function Upload() {
   const navigate     = useNavigate()
   const fileInputRef = useRef<HTMLInputElement>(null)
+  const probe = useRef<AbortController | null>(null)
+  useEffect(() => () => probe.current?.abort(), [])
 
   const [file, setFile]             = useState<File | null>(null)
   const [parsed, setParsed]         = useState<ParsedData | null>(null)
@@ -26,11 +40,13 @@ export default function Upload() {
   const [dragging, setDragging]     = useState(false)
   const [error, setError]           = useState('')
   const [uploading, setUploading]   = useState(false)
+  const [waiting, setWaiting] = useState(false)
   const [cacheResult, setCacheResult] = useState<CacheResult | null>(null)
 
   const ALLOWED = ['.csv', '.xlsx', '.xls', '.json', '.parquet', '.tsv']
 
   function parseFile(f: File) {
+    if (uploading) return
     setError('')
     setFile(null)
     setParsed(null)
@@ -73,7 +89,7 @@ export default function Upload() {
     setDragging(false)
     const f = e.dataTransfer.files[0]
     if (f) parseFile(f)
-  }, [])
+  }, [uploading])
 
   async function handleUpload(forceRetrain = false) {
     if (!file || !targetColumn) return
@@ -82,6 +98,25 @@ export default function Upload() {
     setCacheResult(null)
 
     try {
+      // During a Docker restart only retry the read-only probe. An upload can create a job.
+      setWaiting(true)
+      const controller = new AbortController()
+      probe.current = controller
+      const deadline = Date.now() + 45000
+      while (!controller.signal.aborted) {
+        try {
+          await api.get('/health', { timeout: 3000, signal: controller.signal })
+          break
+        } catch {
+          if (Date.now() >= deadline) {
+            setError('AutoLab is still unreachable. Your file was not sent. Try again when the API is running.')
+            return
+          }
+          await new Promise(resolve => setTimeout(resolve, 1500))
+        }
+      }
+      if (controller.signal.aborted) return
+      setWaiting(false)
       const formData = new FormData()
       formData.append('file', file)
       formData.append('target_column', targetColumn)
@@ -106,10 +141,10 @@ export default function Upload() {
 
       navigate(`/jobs/${res.data.job_id}`)
 
-    } catch (err: any) {
-      const detail = err.response?.data?.detail || 'Upload failed'
-      setError(detail)
+    } catch (err) {
+      setError(requestError(err))
     } finally {
+      setWaiting(false)
       setUploading(false)
     }
   }
@@ -120,8 +155,8 @@ export default function Upload() {
     try {
       const res = await api.post(`/datasets/${cacheResult.dataset_id}/retrain`)
       navigate(`/jobs/${res.data.job_id}`)
-    } catch (err: any) {
-      setError(err.response?.data?.detail || 'Retrain failed')
+    } catch (err) {
+      setError(requestError(err))
     } finally {
       setUploading(false)
     }
@@ -193,7 +228,7 @@ export default function Upload() {
         {!cacheResult && (
           <>
             <div
-              onClick={() => fileInputRef.current?.click()}
+              onClick={() => !uploading && fileInputRef.current?.click()}
               onDragOver={e => { e.preventDefault(); setDragging(true) }}
               onDragLeave={() => setDragging(false)}
               onDrop={onDrop}
@@ -363,6 +398,7 @@ export default function Upload() {
                       {parsed.headers.map(col => (
                         <button
                           key={col}
+                          disabled={uploading}
                           onClick={() => setTarget(col)}
                           style={targetColumn === col ? {
                             background: 'linear-gradient(135deg, rgba(59,130,246,0.2), rgba(99,102,241,0.2))',
@@ -383,6 +419,7 @@ export default function Upload() {
                     <input
                       type="text"
                       value={targetColumn}
+                      disabled={uploading}
                       onChange={e => setTarget(e.target.value)}
                       placeholder="Enter exact column name..."
                       style={{
@@ -404,7 +441,7 @@ export default function Upload() {
                   {uploading ? (
                     <span className="flex items-center justify-center gap-2">
                       <span className="animate-spin">⟳</span>
-                      Uploading...
+                      {waiting ? 'Waiting for AutoLab…' : 'Uploading…'}
                     </span>
                   ) : '🚀 Upload and Start Training'}
                 </button>

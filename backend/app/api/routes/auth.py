@@ -7,7 +7,7 @@ from app.core.security import (
     create_access_token, create_refresh_token, decode_token
 )
 from app.models.user import User
-from app.schemas.auth import UserRegister, UserLogin, TokenResponse, UserResponse
+from app.schemas.auth import ChangePasswordRequest, UserRegister, UserLogin, TokenResponse, UserResponse
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
 
@@ -47,6 +47,35 @@ def login(user_data: UserLogin, db: Session = Depends(get_db)):
 @router.get("/me", response_model=UserResponse)
 def get_me(current_user: User = Depends(get_current_user)):
     return current_user
+
+
+@router.post("/change-password")
+def change_password(
+    request: ChangePasswordRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    if len(request.new_password) < 6:
+        raise HTTPException(status_code=400, detail="New password must be at least 6 characters")
+    if len(request.new_password.encode("utf-8")) > 72:
+        raise HTTPException(status_code=400, detail="New password must be at most 72 UTF-8 bytes")
+    if "\x00" in request.new_password:
+        raise HTTPException(status_code=400, detail="New password contains an invalid character")
+    if "\x00" in request.current_password:
+        raise HTTPException(status_code=400, detail="Current password is incorrect")
+    if not verify_password(request.current_password, current_user.hashed_password):
+        raise HTTPException(status_code=400, detail="Current password is incorrect")
+
+    changed = db.query(User).filter(
+        User.id == current_user.id,
+        User.hashed_password == current_user.hashed_password,
+        User.is_active.is_(True),
+    ).update({"hashed_password": hash_password(request.new_password)})
+    if not changed:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="Account credentials changed. Please sign in again.")
+    db.commit()
+    return {"message": "Password updated"}
 
 
 @router.post("/refresh")

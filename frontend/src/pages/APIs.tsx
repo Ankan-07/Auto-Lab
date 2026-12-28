@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import DashboardLayout from '../components/DashboardLayout'
 import DriftBadge, { type ModelDrift } from '../components/DriftBadge'
-import api from '../services/api'
+import api, { API_BASE_URL } from '../services/api'
 
 interface DeployedModel extends ModelDrift {
   id:           number
@@ -31,7 +31,12 @@ export default function APIs() {
           r.data.map(async (m) => {
             try {
               const detail = await api.get(`/deploy/models/${m.id}`)
-              return { ...m, api_key: detail.data.api_key, api_key_preview: detail.data.api_key_preview }
+              return {
+                ...m,
+                features: detail.data.input_features ?? m.features,
+                api_key: detail.data.api_key,
+                api_key_preview: detail.data.api_key_preview,
+              }
             } catch {
               return { ...m, api_key: null }
             }
@@ -167,7 +172,7 @@ export default function APIs() {
                     <div style={{ backgroundColor: 'var(--surface-2)', border: '1px solid var(--border)' }}
                       className="rounded-lg px-4 py-2.5">
                       <span style={{ color: 'var(--text-2)' }} className="text-xs font-mono">
-                        POST http://localhost:8000/deploy/v1/predict?api_key={m.api_key ? `${m.api_key.slice(0, 20)}...` : '<your saved key>'}
+                        POST {API_BASE_URL}/deploy/v1/predict?api_key={m.api_key ? `${m.api_key.slice(0, 20)}...` : '<your saved key>'}
                       </span>
                     </div>
                   </div>

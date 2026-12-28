@@ -48,7 +48,7 @@ The API and worker use a local cache and can store model packages in an S3-compa
 | ML Engine | scikit-learn, XGBoost, LightGBM, SHAP |
 | Agent Workflow | LangGraph, LangChain |
 | Payments | Razorpay |
-| Deployment | Docker, Render, Vercel |
+| Deployment | Docker, Render, Cloudflare Pages |
 
 ---
 
@@ -66,7 +66,7 @@ Create `backend/.env` using the settings below, then run from the repository roo
 
 ```bash
 docker compose up --build -d
-curl --fail --retry 15 --retry-delay 2 --retry-all-errors http://localhost:8000/ready
+curl --fail --retry 15 --retry-delay 2 --retry-all-errors http://localhost:8001/ready
 docker compose exec backend python -m alembic upgrade head
 ```
 
@@ -78,7 +78,7 @@ For a deployment outside Compose, run one scheduler alongside the existing Celer
 celery -A app.workers.celery_app beat --loglevel=info
 ```
 
-The API provides `/health` for liveness and `/ready` for PostgreSQL and Redis readiness. [Local API docs](http://localhost:8000/docs)
+The API provides `/health` for liveness and `/ready` for PostgreSQL and Redis readiness. [Local API docs](http://localhost:8001/docs)
 
 ### Start frontend
 
@@ -126,11 +126,25 @@ MODEL_S3_SECRET_ACCESS_KEY=
 
 For AWS S3, leave the endpoint blank and use the bucket's region. Blank credentials use the AWS SDK credential chain. For R2, MinIO, or Supabase Storage, set the provider's endpoint and region and supply its S3 credentials. Keep the bucket private and restrict writes to AutoLab because inference loads stored pickle files.
 
-For a separately hosted frontend, point `VITE_API_URL` at its API and add the frontend's origin to FastAPI's CORS configuration. The checked-in API configuration allows `http://localhost:5173` for local development.
+For a separately hosted frontend, set `VITE_API_URL` to the public API URL and set the API's `CORS_ORIGINS` to the frontend's origin. Multiple origins can be comma-separated. The default allows `http://localhost:5173` for local development.
 
 ```env
-VITE_API_URL=http://localhost:8000
+VITE_API_URL=http://localhost:8001
 ```
+
+### Free-tier demo with a local training worker
+
+- Deploy the `backend` directory as a Docker web service on Render. Use the Dockerfile's default start command and `/health` as the health check path.
+- Deploy the `frontend` directory as a Cloudflare Pages project with the Git integration. Choose the deployment branch, set the root directory to `frontend`, build with `npm run build`, and publish `dist`. Set `NODE_VERSION` to `24` and `VITE_API_URL` to the Render HTTPS URL. Set `CORS_ORIGINS` on Render to the Cloudflare Pages HTTPS origin. Pages serves the root `index.html` for client-side routes by default.
+- Configure the backend and local workers with the same Supabase PostgreSQL, Supabase Storage, Redis, and LLM settings. Enter credentials as hosting secrets rather than uploading `.env` to Git.
+- Keep Docker Desktop running on the training machine. From the repository root, start only the training worker and daily drift scheduler so they use the external database and Redis from `backend/.env`.
+
+```bash
+docker compose up -d --build --no-deps celery_worker celery_beat
+docker compose logs -f celery_worker
+```
+
+The dashboard and API remain hosted independently. Training waits in the Redis queue when the local worker is offline. Render's free API is subject to idle sleep and memory limits, so use small datasets and models for demos.
 
 ---
 
@@ -141,7 +155,7 @@ After deploying a model, the app creates an API key. New keys are shown once, th
 Use the deployed model's feature names and supply values that match its input schema.
 
 ```bash
-curl -X POST "http://localhost:8000/deploy/v1/predict?api_key=YOUR_API_KEY" \
+curl -X POST "http://localhost:8001/deploy/v1/predict?api_key=YOUR_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{"data":{"age":30,"city":"Delhi","income":50000}}'
 ```

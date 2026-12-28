@@ -1,3 +1,4 @@
+import logging
 import uuid
 import io
 import os
@@ -9,12 +10,30 @@ from typing import List
 from app.core.database import get_db
 from app.core.auth import get_current_user
 from app.models.user import User
-from app.models.dataset import Dataset
+from app.models.dataset import ARCHIVED_DATASET_STATUS, Dataset
+from app.models.deployed_model import DeployedModel
 from app.models.job import Job
 from app.schemas.dataset import DatasetResponse, JobResponse, UploadResponse
 from app.services.storage import delete_file, ensure_dataset_on_disk, save_file_bytes
 
 router = APIRouter(prefix="/datasets", tags=["Datasets"])
+logger = logging.getLogger(__name__)
+
+
+def dispatch_training(db: Session, job_id: int):
+    try:
+        from app.workers.tasks import train_model_task
+        train_model_task.delay(job_id)
+    except Exception as exc:
+        logger.exception("Failed to dispatch training job %s", job_id)
+        message = "Dataset saved. Training could not be queued. Retry from Datasets."
+        # A worker may already have accepted the task before the connection dropped.
+        changed = db.query(Job).filter(Job.id == job_id, Job.status == "queued").update(
+            {"status": "failed", "stage": "failed", "error": message, "logs": [message]}
+        )
+        db.commit()
+        if changed:
+            raise HTTPException(status_code=503, detail=message) from exc
 
 
 @router.post("/upload", response_model=UploadResponse, status_code=201)
@@ -84,7 +103,8 @@ async def upload_dataset(
             Dataset.name          == file.filename,
             Dataset.file_size     == file_size,
             Dataset.target_column == target_column,
-        ).first()
+            Dataset.status.is_distinct_from(ARCHIVED_DATASET_STATUS),
+        ).with_for_update().first()
 
         if existing_dataset:
             existing_job = db.query(Job).filter(
@@ -119,8 +139,7 @@ async def upload_dataset(
         status        = "uploaded"
     )
     db.add(dataset)
-    db.commit()
-    db.refresh(dataset)
+    db.flush()
 
     job = Job(
         user_id    = current_user.id,
@@ -132,10 +151,10 @@ async def upload_dataset(
     )
     db.add(job)
     db.commit()
+    db.refresh(dataset)
     db.refresh(job)
 
-    from app.workers.tasks import train_model_task
-    train_model_task.delay(job.id)
+    dispatch_training(db, job.id)
 
     return UploadResponse(job_id=job.id, dataset=dataset)
 
@@ -148,8 +167,9 @@ def retrain_dataset(
 ):
     dataset = db.query(Dataset).filter(
         Dataset.id      == dataset_id,
-        Dataset.user_id == current_user.id
-    ).first()
+        Dataset.user_id == current_user.id,
+        Dataset.status.is_distinct_from(ARCHIVED_DATASET_STATUS),
+    ).with_for_update().first()
 
     if not dataset:
         raise HTTPException(status_code=404, detail="Dataset not found")
@@ -196,8 +216,7 @@ def retrain_dataset(
     db.commit()
     db.refresh(job)
 
-    from app.workers.tasks import train_model_task
-    train_model_task.delay(job.id)
+    dispatch_training(db, job.id)
 
     return {
         "job_id":  job.id,
@@ -211,7 +230,6 @@ def get_dashboard_stats(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    from app.models.deployed_model import DeployedModel
     from sqlalchemy import func
 
     total_jobs = db.query(Job).filter(
@@ -220,7 +238,8 @@ def get_dashboard_stats(
     ).count()
 
     total_datasets = db.query(Dataset).filter(
-        Dataset.user_id == current_user.id
+        Dataset.user_id == current_user.id,
+        Dataset.status.is_distinct_from(ARCHIVED_DATASET_STATUS),
     ).count()
 
     total_deployed = db.query(DeployedModel).filter(
@@ -364,7 +383,8 @@ def get_datasets(
     current_user: User = Depends(get_current_user)
 ):
     return db.query(Dataset).filter(
-        Dataset.user_id == current_user.id
+        Dataset.user_id == current_user.id,
+        Dataset.status.is_distinct_from(ARCHIVED_DATASET_STATUS),
     ).order_by(Dataset.created_at.desc()).all()
 
 
@@ -375,7 +395,9 @@ def get_dataset(
     current_user: User = Depends(get_current_user)
 ):
     dataset = db.query(Dataset).filter(
-        Dataset.id == dataset_id, Dataset.user_id == current_user.id
+        Dataset.id == dataset_id,
+        Dataset.user_id == current_user.id,
+        Dataset.status.is_distinct_from(ARCHIVED_DATASET_STATUS),
     ).first()
     if not dataset:
         raise HTTPException(status_code=404, detail="Dataset not found")
@@ -390,9 +412,20 @@ def delete_dataset(
 ):
     dataset = db.query(Dataset).filter(
         Dataset.id == dataset_id, Dataset.user_id == current_user.id
-    ).first()
+    ).with_for_update().first()
     if not dataset:
         raise HTTPException(status_code=404, detail="Dataset not found")
+    if dataset.status == ARCHIVED_DATASET_STATUS:
+        return
+
+    has_training_history = db.query(Job.id).filter(Job.dataset_id == dataset.id).first() is not None
+    has_deployments = db.query(DeployedModel.id).filter(DeployedModel.dataset_id == dataset.id).first() is not None
+    if has_training_history or has_deployments:
+        # Keep the dataset metadata and raw input for historical results and drift baselines.
+        dataset.status = ARCHIVED_DATASET_STATUS
+        db.commit()
+        return
+
     file_path = dataset.file_path
     db.delete(dataset)
     db.commit()
