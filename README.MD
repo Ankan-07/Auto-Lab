@@ -1,11 +1,32 @@
-# AutoLab
+<div align="center">
+
+<img src="./.github/hero.svg" alt="AutoLab — from tabular data to a deployed prediction API" width="900" />
+
+<br />
 
 [![Backend CI](https://github.com/Ankan-07/Auto-Lab/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Ankan-07/Auto-Lab/actions/workflows/ci.yml)
-![Python 3.11](https://img.shields.io/badge/Python-3.11-3776AB)
+![Python 3.11](https://img.shields.io/badge/Python-3.11-3776AB?style=flat-square&logo=python&logoColor=white)
+![React](https://img.shields.io/badge/React-20232A?style=flat-square&logo=react&logoColor=61DAFB)
+![TypeScript](https://img.shields.io/badge/TypeScript-3178C6?style=flat-square&logo=typescript&logoColor=white)
+![FastAPI](https://img.shields.io/badge/FastAPI-009688?style=flat-square&logo=fastapi&logoColor=white)
+![scikit-learn](https://img.shields.io/badge/scikit--learn-F7931E?style=flat-square&logo=scikitlearn&logoColor=white)
+![LangGraph](https://img.shields.io/badge/LangGraph-1C3C3C?style=flat-square)
 
-AutoLab turns a tabular dataset into a deployed prediction API. Upload data, choose a target column, compare candidate models, and deploy the selected model from the dashboard.
+**Upload a dataset. Compare models. Ship predictions.**
 
----
+AutoLab turns tabular data into a deployed prediction API, with a dashboard for training, model comparison, explanations, and input drift monitoring.
+
+[How it works](#how-it-works) · [Features](#features) · [Architecture](#architecture) · [Local setup](#local-development) · [API usage](#api-usage)
+
+</div>
+
+## How it works
+
+<p align="center">
+  <img src="./.github/workflow.svg" alt="Upload a CSV, train candidate models, compare runs, deploy a REST API, and monitor input drift. Comparison bars are illustrative; retraining is manual." width="900" />
+</p>
+
+Choose a target column and let the training workflow build and compare candidate models. Deploy your selected model from the dashboard, call it with an API key, and track changes in incoming data over time.
 
 ## Features
 
@@ -16,6 +37,15 @@ AutoLab turns a tabular dataset into a deployed prediction API. Upload data, cho
 5. **Reuse artifacts and share deployments.** The API can restore trained model packages from S3-compatible object storage when configured. The marketplace lets users obtain their own API key for a published model.
 
 ## Architecture
+
+<p align="center">
+  <img src="./.github/architecture.svg" alt="React dashboard connects to FastAPI; Redis queues Celery tasks for LangGraph training. The API and workers use PostgreSQL and model artifact storage." width="900" />
+</p>
+
+The API handles uploads, deployments, and predictions. Celery workers run training and scheduled drift checks, with Redis delivering background tasks.
+
+<details>
+<summary><b>View the detailed architecture</b></summary>
 
 ```mermaid
 flowchart LR
@@ -32,6 +62,8 @@ flowchart LR
 ```
 
 The API and worker use a local cache and can store model packages in an S3-compatible bucket. The database can supply legacy artifacts and packages from runs without object storage configured.
+
+</details>
 
 ---
 
